@@ -8,7 +8,8 @@
         "data": {
           "region": "Region",
           "loginname": "Account",
-          "password": "Password"
+          "password": "Password",
+          "protocol": "API protocol"
         }
       },
       "reauth_confirm": {

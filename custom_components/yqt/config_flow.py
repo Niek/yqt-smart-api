@@ -6,7 +6,16 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_LOGINNAME, CONF_PASSWORD, CONF_REGION, DOMAIN, TITLE
+from .const import (
+    CONF_LOGINNAME,
+    CONF_PASSWORD,
+    CONF_REGION,
+    CONF_PROTOCOL,
+    DEFAULT_PROTOCOL,
+    PROTOCOLS,
+    DOMAIN,
+    TITLE,
+)
 from .core.async_client import YQTApiClient
 from .core.protocol import DEFAULT_REGION, REGIONS, YQTAuthError, YQTError
 
@@ -17,6 +26,10 @@ def _user_schema(user_input: dict[str, Any] | None = None) -> vol.Schema:
         {
             vol.Required(CONF_REGION, default=user_input.get(CONF_REGION, DEFAULT_REGION)): vol.In(sorted(REGIONS)),
             vol.Required(CONF_LOGINNAME, default=user_input.get(CONF_LOGINNAME, "")): str,
+            vol.Required(
+                CONF_PROTOCOL,
+                default=user_input.get(CONF_PROTOCOL, DEFAULT_PROTOCOL),
+            ): vol.In(PROTOCOLS),
             vol.Required(CONF_PASSWORD): str,
         }
     )
@@ -44,6 +57,7 @@ class YQTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 region=user_input[CONF_REGION],
                 loginname=user_input[CONF_LOGINNAME],
                 password=user_input[CONF_PASSWORD],
+                protocol=user_input.get(CONF_PROTOCOL, DEFAULT_PROTOCOL),
             )
             try:
                 await client.async_login()
@@ -75,6 +89,7 @@ class YQTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 region=data[CONF_REGION],
                 loginname=data[CONF_LOGINNAME],
                 password=data[CONF_PASSWORD],
+                protocol=data.get(CONF_PROTOCOL, DEFAULT_PROTOCOL),
             )
             try:
                 await client.async_login()
