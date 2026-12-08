@@ -38,6 +38,7 @@ class DndHomeAssistantTestCase(unittest.IsolatedAsyncioTestCase):
             source="user", unique_id=None, discovery_keys={}, subentries_data=None,
         )
         self.hass.config_entries = MagicMock()
+        self.hass.config_entries.async_wait_initialized = AsyncMock()
         self.hass.config_entries.async_get_entry.return_value = self.entry
         self.hass.data[DOMAIN] = {self.entry.entry_id: self.runtime}
         self.hass.data[dr.DATA_REGISTRY] = dr.DeviceRegistry(self.hass)
@@ -165,7 +166,9 @@ class DndHomeAssistantTestCase(unittest.IsolatedAsyncioTestCase):
 
         fields = {**dnd_schedule_fields([]), "sosnumber1": "redacted"}
         sensor = YQTDndSensor(self.dnd, self.watch)
-        self.assertEqual(sensor.device_info["identifiers"], {(DOMAIN, self.watch.did)})
+        device_info = sensor.device_info
+        identifiers = device_info["identifiers"] if isinstance(device_info, dict) else device_info.identifiers
+        self.assertEqual(identifiers, {(DOMAIN, self.watch.did)})
         for period, flag, expected in (("08:00-15:00-0111110", 1, "off"),
                                        ("08:00-15:00-0111110", 2, "08:00-15:00:mon,tue,wed,thu,fri"),
                                        ("invalid", 2, None)):

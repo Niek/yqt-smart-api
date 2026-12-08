@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "cryptography>=42.0.0",
+#     "cryptography>=51.0.1",
 # ]
 # ///
 
