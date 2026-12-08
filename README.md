@@ -49,7 +49,18 @@ Marketplace updates appear under **Settings → Updates**. Install the update th
 
 ### Setup
 
-Go to **Settings → Devices & services → Add integration**, search for `YQT Smart`, and enter your region, account and password.
+Go to **Settings → Devices & services → Add integration**, search for `YQT Smart`, and select your API protocol, region, account and password.
+
+- **YQT (`yqt`)**: default protocol, preserving existing behavior.
+- **SeTracker2 (`setracker2`)**: experimental alternative protocol. Use it if your account works with the SeTracker2 CLI protocol but fails to authenticate using YQT.
+
+Existing users can switch between YQT and SeTracker2 using **Settings > Devices & services > YQT Smart > Reconfigure**. The integration validates the saved credentials before applying the new protocol, without removing or recreating the config entry.
+
+The SeTracker2 protocol currently supports only ASCII account names and passwords without NUL characters. This restriction is checked during initial setup, reauthentication and reconfiguration.
+
+SeTracker2 has been tested with a G36F watch in the Europe region, including login, device discovery and location reads. The request-location button and Do Not Disturb (DND) controls still require live testing with this protocol.
+
+Existing configuration entries without a protocol setting continue to use YQT.
 
 Each watch becomes a device with:
 

@@ -8,7 +8,8 @@
         "data": {
           "region": "Region",
           "loginname": "Account",
-          "password": "Password"
+          "password": "Password",
+          "protocol": "API protocol"
         }
       },
       "reauth_confirm": {
@@ -17,16 +18,25 @@
         "data": {
           "password": "Password"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure YQT Smart",
+        "description": "Select the API protocol for your existing account. Your account, region and existing entities will be retained. The saved credentials will be validated before applying changes.",
+        "data": {
+          "protocol": "API protocol"
+        }
       }
     },
     "error": {
       "invalid_auth": "Invalid authentication",
-      "cannot_connect": "Failed to connect"
+      "cannot_connect": "Failed to connect",
+      "setracker2_ascii_only": "The SeTracker2 protocol currently supports only ASCII account names and passwords without NUL characters."
     },
     "abort": {
       "already_configured": "This YQT Smart account is already configured.",
       "reauth_successful": "Reauthentication successful",
-      "reauth_unsuccessful": "Reauthentication could not be started"
+      "reauth_unsuccessful": "Reauthentication could not be started",
+      "reconfigure_successful": "Reconfiguration successful"
     }
   },
   "entity": {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -8,6 +9,8 @@ from typing import Any
 from urllib.parse import urljoin
 
 import aiohttp
+
+from .setracker2 import SeTracker2Transport
 
 from .protocol import (
     DEFAULT_APP_ID,
@@ -59,6 +62,7 @@ class YQTApiClient:
         password: str,
         language: str = DEFAULT_LANGUAGE,
         request_timeout: float = 20.0,
+        protocol: str = "yqt",
     ) -> None:
         if region not in REGIONS:
             choices = ", ".join(sorted(REGIONS))
@@ -66,6 +70,21 @@ class YQTApiClient:
 
         self.session = session
         self.region = REGIONS[region]
+
+        if protocol not in {"yqt", "setracker2"}:
+            raise ValueError("Unknown API protocol")
+
+        self._setracker2 = (
+            SeTracker2Transport()
+            if protocol == "setracker2"
+            else None
+        )
+
+        if self._setracker2 is not None:
+            self.region = replace(
+                self.region,
+                base_url=f"https://{region}.myaqsh.com:9401",
+            )
         self.loginname = loginname
         self.password = password
         self.language = language
@@ -135,11 +154,17 @@ class YQTApiClient:
         payload = self._signed_params(
             {
                 "language": self.language,
-                "appid": DEFAULT_APP_ID,
-                "password": hash_password(self.password),
+                "appid": "aaagg10006" if self._setracker2 else DEFAULT_APP_ID,
+                **(
+                    self._setracker2._password_params(
+                        self.loginname, self.password
+                    )
+                    if self._setracker2
+                    else {"password": hash_password(self.password)}
+                ),
                 "loginname": self.loginname,
-                "flag": DEFAULT_CLIENT_FLAG,
-                "version": DEFAULT_CLIENT_VERSION,
+                "flag": 70 if self._setracker2 else DEFAULT_CLIENT_FLAG,
+                "version": "3.3.5" if self._setracker2 else DEFAULT_CLIENT_VERSION,
                 "isIPHONE": DEFAULT_IS_IPHONE,
             }
         )
@@ -323,6 +348,9 @@ class YQTApiClient:
         return f"/app/{self.session_id}{suffix}"
 
     def _signed_params(self, params: dict[str, Any]) -> dict[str, str]:
+        if self._setracker2 is not None:
+            return self._setracker2._signed_params(params)
+
         normalized: dict[str, str] = {}
         for key, value in params.items():
             if value is None:
@@ -354,7 +382,13 @@ class YQTApiClient:
             )
         request_params = None
         request_data = None
-        encrypted, index = encrypt_request(
+        encrypt = (
+            self._setracker2._encrypt_request
+            if self._setracker2 is not None
+            else encrypt_request
+        )
+
+        encrypted, index = encrypt(
             params if params is not None else data or {},
             form_encoded=data is not None,
         )
@@ -412,6 +446,9 @@ class YQTApiClient:
 
         if not isinstance(payload, dict):
             raise YQTResponseError(None, "server returned a non-object JSON payload", {"payload": payload})
+        if self._setracker2 is not None:
+            return self._setracker2._decrypt_response(payload)
+
         return decrypt_response(payload)
 
     @staticmethod

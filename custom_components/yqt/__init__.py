@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .const import ATTR_PERIODS, CONF_LOGINNAME, CONF_PASSWORD, CONF_REGION, DOMAIN, SERVICE_SET_DND_SCHEDULE
+from .const import (
+    ATTR_PERIODS,
+    CONF_LOGINNAME,
+    CONF_PASSWORD,
+    CONF_REGION,
+    CONF_PROTOCOL,
+    DEFAULT_PROTOCOL,
+    DOMAIN,
+    SERVICE_SET_DND_SCHEDULE,
+)
 
 # The shared core is also imported by the standalone CLI, without Home Assistant.
 try:
@@ -48,6 +57,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         region=entry.data[CONF_REGION],
         loginname=entry.data[CONF_LOGINNAME],
         password=entry.data[CONF_PASSWORD],
+        protocol=entry.data.get(CONF_PROTOCOL, DEFAULT_PROTOCOL),
     )
     coordinator = YQTDataUpdateCoordinator(hass, client)
     await coordinator.async_config_entry_first_refresh()
@@ -63,7 +73,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "dnd_coordinator": dnd_coordinator,
     }
 
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -75,10 +84,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if runtime is not None:
             runtime["coordinator"].async_cancel_delayed_refresh()
     return unload_ok
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
