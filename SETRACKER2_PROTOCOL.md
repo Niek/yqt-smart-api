@@ -4,7 +4,12 @@ This reference covers the HMAC authentication and index-22 encryption variant
 of SeTracker2, implemented in [`yqt_client.py`](yqt_client.py) through
 `--protocol setracker2`. Account login, session reuse, device metadata/listing,
 and last-position reads have been verified on Europe `:9401`. Home Assistant
-continues to use the YQT protocol.
+supports both the default YQT protocol and the experimental SeTracker2 protocol.
+Existing config entries can switch protocols through Reconfigure without
+removing the integration. Live Home Assistant testing with SeTracker2 was
+performed on a G36F watch in Europe, covering login, device discovery and
+location reads. The request-location button and DND controls still need
+live validation.
 
 ## App and transport
 
