@@ -1,6 +1,7 @@
 {
   "domain": "yqt",
   "name": "YQT Smart",
+  "categories": ["presence_location.trackers"],
   "codeowners": [
     "@Niek"
   ],
