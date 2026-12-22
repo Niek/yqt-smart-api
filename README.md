@@ -13,6 +13,7 @@ Confirmed working:
 - PTHTECHUS `PTH-G4-S07` ([Amazon](https://www.amazon.com/dp/B0B12MC8FP?th=1&linkCode=ll2&tag=nivadema-20&language=en_US&ref_=as_li_ss_tl))
 - Tixpc `G31` ([Amazon](https://www.amazon.com/dp/B0DJVSDGT5?th=1&linkCode=ll2&tag=nivadema-20&language=en_US&ref_=as_li_ss_tl))
 - tykjszgs `LT31` ([Amazon](https://www.amazon.com/dp/B0CZ6G69WY?th=1&linkCode=ll2&tag=nivadema-20&language=en_US&ref_=as_li_ss_tl))
+- Protectly `PROT012` ([Amazon.nl](https://www.amazon.nl/dp/B0HGQXBBKT?tag=nivadema-20))
 - Wonlex `KT13` ([Wonlex](https://www.iwonlex.net/products/wonlex-4g-kids-time-gps-wifi-kids-video-calling-smart-watch-kt13/))
 - Wonlex `KT15` ([Wonlex](https://www.iwonlex.net/products/wonlex-4g-kids-time-gps-wifi-kids-video-calling-smart-watch-kt15-2/))
 - Wonlex `KT18 Pro` ([DinoKids](https://dinokidsbd.com/product/wonlex-kt18-pro-kids-smart-watch-dual-camera/))
@@ -58,7 +59,7 @@ Existing users can switch between YQT and SeTracker2 using **Settings > Devices 
 
 The SeTracker2 protocol currently supports only ASCII account names and passwords without NUL characters. This restriction is checked during initial setup, reauthentication and reconfiguration.
 
-SeTracker2 has been tested with a G36F watch in the Europe region, including login, device discovery and location reads. The request-location button and Do Not Disturb (DND) controls still require live testing with this protocol.
+SeTracker2 has been tested with a G36F watch in Europe, including login, device discovery, location reads and the **Request location** button. Writing Do Not Disturb (DND) schedules still requires live testing with this protocol.
 
 Existing configuration entries without a protocol setting continue to use YQT.
 
@@ -71,6 +72,11 @@ Each watch becomes a device with:
 - diagnostic sensors for nearby Wi-Fi access points and cell towers (disabled by default)
 - a Do Not Disturb schedule sensor for supported watches (`DC == 2`), with
   enabled periods and weekday names in its attributes; this is not the current DND state
+
+If **Request location** loses the server reply, the integration checks for
+a newer fix at 20, 35 and 50 seconds without sending the command again.
+Overlapping presses for the same watch share the pending request. If the
+button reports an unconfirmed request, check **Last fix** before retrying.
 
 The integration also registers a **`yqt.set_dnd_schedule`** service to write
 the schedule, usable from Developer Tools, scripts, or automations:

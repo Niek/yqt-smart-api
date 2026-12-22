@@ -8,8 +8,18 @@ supports both the default YQT protocol and the experimental SeTracker2 protocol.
 Existing config entries can switch protocols through Reconfigure without
 removing the integration. Live Home Assistant testing with SeTracker2 was
 performed on a G36F watch in Europe, covering login, device discovery and
-location reads. The request-location button and DND controls still need
-live validation.
+location reads. A separate Home Assistant test with the same model in Europe
+confirmed that **Request location** (`D3`) returned `code=200` and the
+automatic refresh picked up a new fix. DND writes still need live validation.
+
+If the connection drops or times out while waiting for the command response,
+the watch may still receive the request (see [issue #23](https://github.com/Niek/yqt-smart-api/issues/23)).
+Home Assistant checks that watch at about 20, 35 and 50 seconds after sending
+the command. Overlapping presses share the pending request. The checks stop
+when **Last fix** advances to a recent timestamp, allowing up to 30 seconds
+of clock skew. A new fix can also come from a routine watch update.
+If no new fix arrives, the button reports an unconfirmed request. Check
+**Last fix** after the next regular poll before retrying.
 
 ## App and transport
 

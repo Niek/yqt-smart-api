@@ -22,6 +22,9 @@ ATTR_PERIODS = "periods"
 POLL_INTERVAL = timedelta(minutes=5)
 LOCATION_STALE_AFTER = timedelta(minutes=30)
 REQUEST_LOCATION_REFRESH_DELAY = 20
+LOCATION_CHECK_DELAYS = (REQUEST_LOCATION_REFRESH_DELAY, 35, 50)
+LOCATION_CHECK_TIMEOUT = 10
+LOCATION_CLOCK_SKEW = timedelta(seconds=30)
 
 # Settings change less often than location and are polled independently.
 DND_POLL_INTERVAL = timedelta(minutes=30)

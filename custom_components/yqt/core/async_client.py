@@ -1,26 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import json
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Any
 from urllib.parse import urljoin
 
 import aiohttp
 
-from .setracker2 import SeTracker2Transport
-
 from .protocol import (
     DEFAULT_APP_ID,
     DEFAULT_CLIENT_FLAG,
     DEFAULT_CLIENT_VERSION,
-    DEVICE_OFFLINE_MESSAGE,
-    DEVICE_OFFLINE_STATUS,
     DEFAULT_IS_IPHONE,
     DEFAULT_LANGUAGE,
     DEFAULT_SIGN_FLAG,
+    DEVICE_OFFLINE_MESSAGE,
+    DEVICE_OFFLINE_STATUS,
     REGIONS,
     SUCCESS_STATUSES,
     DndPeriod,
@@ -39,6 +38,7 @@ from .protocol import (
     is_login_timeout_response,
     supports_dnd_schedule,
 )
+from .setracker2 import SeTracker2Transport
 from .transport import (
     ENCRYPT_INDEX_HEADER,
     create_ssl_context,
@@ -46,10 +46,18 @@ from .transport import (
     encrypt_request,
 )
 
-
 # YQT SMART 1.1.5 uses a five-second connection timeout for login.
-LOGIN_CONNECT_TIMEOUT = 5
+CONNECT_TIMEOUT = 5
 LOGIN_CONNECT_ATTEMPTS = 3
+SEND_ORDER_PATH = "/S10APP/v2_sendOrder"
+
+
+class YQTCommandUnconfirmed(YQTConnectionError):
+    """The watch may have received the command despite a lost response."""
+
+    def __init__(self, started: float) -> None:
+        super().__init__("No acknowledgement received for the watch command")
+        self.started = started
 
 
 class YQTApiClient:
@@ -301,7 +309,7 @@ class YQTApiClient:
                 "sendurl": sendurl,
             }
         )
-        return await self._request_json("POST", self._session_path("/S10APP/v2_sendOrder"), data=payload)
+        return await self._request_json("POST", self._session_path(SEND_ORDER_PATH), data=payload)
 
     async def _async_find_last_position_once(self, watch: YQTWatch) -> dict[str, Any]:
         payload = self._signed_params(
@@ -403,11 +411,18 @@ class YQTApiClient:
         timeout = self.request_timeout
         attempts = 1
         deadline = None
-        if retry_connect:
-            timeout = aiohttp.ClientTimeout(total=self.request_timeout, sock_connect=LOGIN_CONNECT_TIMEOUT)
+        is_order = path.endswith(SEND_ORDER_PATH)
+        if is_order:
+            # Cover DNS and connection pool waits as well as TCP/TLS. A total
+            # timeout alone cannot distinguish these from a lost response.
+            connect = min(CONNECT_TIMEOUT, self.request_timeout / 2) if self.request_timeout > 0 else CONNECT_TIMEOUT
+            timeout = aiohttp.ClientTimeout(total=self.request_timeout, connect=connect)
+        elif retry_connect:
+            timeout = aiohttp.ClientTimeout(total=self.request_timeout, sock_connect=CONNECT_TIMEOUT)
             attempts = LOGIN_CONNECT_ATTEMPTS
             deadline = self.request_timeout if self.request_timeout > 0 else None
 
+        started = monotonic()
         try:
             async with asyncio.timeout(deadline):
                 for attempt in range(attempts):
@@ -424,21 +439,60 @@ class YQTApiClient:
                             },
                             timeout=timeout,
                             ssl=self.ssl_context,
-                            allow_redirects=not retry_connect,
+                            allow_redirects=not (retry_connect or is_order),
                         ) as response:
+                            if is_order and not 200 <= response.status < 300:
+                                # Don't follow a redirect or echo a gateway's error page
+                                # (which can include the session-bound request URL).
+                                if response.status in (401, 403):
+                                    raise YQTAuthError(f"HTTP {response.status}")
+                                if response.status in (502, 504):
+                                    raise YQTCommandUnconfirmed(started)
+                                raise YQTConnectionError(f"HTTP {response.status}")
                             raw = await response.text()
                         break
                     except aiohttp.ConnectionTimeoutError:
                         if attempt == attempts - 1:
                             raise
-        except (aiohttp.ClientError, TimeoutError) as exc:
-            raise YQTConnectionError(f"request to {url} failed: {exc}") from exc
+        except (aiohttp.ClientError, TimeoutError, ConnectionResetError, UnicodeDecodeError) as exc:
+            # Session-bound URLs contain the login SID. Only report the operation.
+            operation = path.rsplit("/", 1)[-1]
+            if is_order:
+                # ClientConnectorError is a subclass of ClientOSError. A reset
+                # after connecting is ambiguous, a failed connection is not.
+                if not isinstance(exc, (aiohttp.ConnectionTimeoutError, aiohttp.ClientConnectorError)) and isinstance(
+                    exc,
+                    (
+                        TimeoutError,
+                        aiohttp.ServerDisconnectedError,
+                        ConnectionResetError,
+                        aiohttp.ClientOSError,
+                        aiohttp.ClientPayloadError,
+                        UnicodeDecodeError,
+                    ),
+                ):
+                    raise YQTCommandUnconfirmed(started) from None
+                raise YQTConnectionError(f"{operation} failed: {type(exc).__name__}") from None
+            raise YQTConnectionError(f"{operation} failed: {type(exc).__name__}") from exc
 
         if response.status in {401, 403}:
             raise YQTAuthError(f"HTTP {response.status}: {raw}")
         if response.status >= 400:
             raise YQTConnectionError(f"HTTP {response.status}: {raw}")
 
+        try:
+            payload = self._decode_response(raw)
+        except YQTError:
+            # A broken reply is ambiguous. Explicit command rejections are
+            # decoded normally and handled by _ensure_command_success.
+            if is_order:
+                raise YQTCommandUnconfirmed(started) from None
+            raise
+        if is_order and not payload:
+            raise YQTCommandUnconfirmed(started)
+        return payload
+
+    def _decode_response(self, raw: str) -> dict[str, Any]:
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError as exc:

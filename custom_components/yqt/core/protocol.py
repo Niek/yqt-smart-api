@@ -7,7 +7,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
-
 DEFAULT_REGION = "europe"
 DEFAULT_LANGUAGE = "enUS"
 DEFAULT_APP_ID = "aaagg11145"
@@ -498,6 +497,17 @@ def is_login_timeout_response(payload: dict[str, Any]) -> bool:
     return "login timeout" in message
 
 
+def valid_coordinates(latitude: float | None, longitude: float | None) -> bool:
+    """Require a complete coordinate pair, excluding the watch's no-fix sentinel."""
+    return (
+        latitude is not None
+        and longitude is not None
+        and -90 <= latitude <= 90
+        and -180 <= longitude <= 180
+        and (latitude != 0 or longitude != 0)
+    )
+
+
 def build_watch_state(
     watch: YQTWatch,
     response: dict[str, Any],
@@ -535,19 +545,16 @@ def build_watch_state(
     if abs(coerce_int(first_row.get("datatype")) or 0) == 3:
         corrected_latitude = coerce_float(first_row.get("lat_co"))
         corrected_longitude = coerce_float(first_row.get("lng_co"))
-        if (
-            corrected_latitude is not None
-            and corrected_longitude is not None
-            and (corrected_latitude != 0 or corrected_longitude != 0)
-        ):
+        if valid_coordinates(corrected_latitude, corrected_longitude):
             latitude = corrected_latitude
             longitude = corrected_longitude
 
-    if latitude == 0 and longitude == 0:
+    if not valid_coordinates(latitude, longitude):
         if previous is not None:
             return replace(
                 previous,
                 watch=watch,
+                battery=battery if battery is not None else previous.battery,
                 raw_response=response,
                 last_poll_status=status,
                 last_poll_message=message,
