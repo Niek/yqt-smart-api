@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import http.cookiejar
 import json
 import mimetypes
@@ -7,8 +8,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
-from collections.abc import Sequence
 from typing import Any
 
 from .protocol import (
@@ -23,6 +25,7 @@ from .protocol import (
     REGIONS,
     SUCCESS_STATUSES,
     DndPeriod,
+    YQTConnectionError,
     YQTError,
     YQTHTTPError,
     YQTResponseError,
@@ -573,19 +576,30 @@ class YQTClient:
             return urllib.request.Request(url, data=body, headers=headers, method="POST")
         raise ValueError(f"unsupported method {method!r}")
 
-    def _request_json(self, method: str, path: str, params: dict[str, str]) -> dict[str, Any]:
-        request = self._build_request(method, path, params, accept="application/json")
+    @contextmanager
+    def _open(self, request: urllib.request.Request) -> Iterator[http.client.HTTPResponse]:
+        """Keep URLs and response bodies out of transport error messages and tracebacks."""
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read().decode("utf-8", "replace")
+                yield response
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")
-            raise YQTHTTPError(exc.code, body) from exc
+            try:
+                body = exc.read().decode("utf-8", "replace")
+            except (OSError, http.client.HTTPException):
+                body = ""
+            raise YQTHTTPError(exc.code, body) from None
+        except (OSError, http.client.HTTPException) as exc:
+            raise YQTConnectionError(f"Request failed: {type(exc).__name__}") from None
+
+    def _request_json(self, method: str, path: str, params: dict[str, str]) -> dict[str, Any]:
+        request = self._build_request(method, path, params, accept="application/json")
+        with self._open(request) as response:
+            raw = response.read().decode("utf-8", "replace")
 
         try:
             payload = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise YQTError(f"server did not return JSON: {raw[:500]}") from exc
+        except json.JSONDecodeError:
+            raise YQTError("server did not return JSON") from None
         if not isinstance(payload, dict):
             raise YQTError("server returned a non-object JSON payload")
         return self._decrypt_response(payload)
@@ -635,27 +649,19 @@ class YQTClient:
         }
         request = urllib.request.Request(url, data=bytes(body), headers=headers, method="POST")
 
-        try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")
-            raise YQTHTTPError(exc.code, body) from exc
+        with self._open(request) as response:
+            raw = response.read().decode("utf-8", "replace")
 
         try:
             return json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise YQTError(f"server did not return JSON: {raw[:500]}") from exc
+        except json.JSONDecodeError:
+            raise YQTError("server did not return JSON") from None
 
     def _request_bytes(self, method: str, path: str, params: dict[str, str], *, accept: str = "*/*") -> bytes:
         request = self._build_request(method, path, params, accept=accept)
-        try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read()
-                content_type = response.headers.get_content_type()
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")
-            raise YQTHTTPError(exc.code, body) from exc
+        with self._open(request) as response:
+            raw = response.read()
+            content_type = response.headers.get_content_type()
 
         if content_type == "application/json" or raw.lstrip().startswith((b"{", b"[")):
             try:
@@ -671,7 +677,7 @@ class YQTClient:
                     raise YQTResponseError(status, message, payload)
                 if isinstance(code, int):
                     raise YQTResponseError(code, message, payload)
-            raise YQTError(f"server returned JSON instead of raw bytes: {payload}")
+            raise YQTError("server returned JSON instead of raw bytes")
 
         return raw
 

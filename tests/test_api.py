@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import io
 import threading
+import traceback
 import unittest
+import urllib.error
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,8 +19,10 @@ from custom_components.yqt.core.protocol import (
     DISABLED_DND_PERIOD,
     REGIONS,
     DndPeriod,
+    YQTAuthError,
     YQTConnectionError,
     YQTError,
+    YQTHTTPError,
     extract_dnd_periods,
     dnd_schedule_fields,
     YQTResponseError,
@@ -531,7 +535,74 @@ class TransportTestCase(unittest.TestCase):
         self.assertIsNotNone(create_ssl_context())
 
 
+class ClientTransportErrorTestCase(unittest.TestCase):
+    def test_http_error_keeps_body_out_of_display(self) -> None:
+        client = YQTClient()
+        for request in (client._request_json, client._request_json_multipart, client._request_bytes):
+            with self.subTest(request=request.__name__):
+                failure = urllib.error.HTTPError(
+                    "https://example.invalid/private-session", 503, "Unavailable", {}, io.BytesIO(b"private-body")
+                )
+                with patch.object(client.opener, "open", side_effect=failure), self.assertRaises(YQTHTTPError) as error:
+                    request("POST", "/test", {})
+                self.assertEqual(str(error.exception), "HTTP 503")
+                self.assertEqual(error.exception.body, "private-body")
+                self.assertNotIn("private-", "".join(traceback.format_exception(error.exception)))
+
+    def test_unreadable_error_body_preserves_http_status(self) -> None:
+        client = YQTClient()
+        body = MagicMock()
+        body.read.side_effect = TimeoutError("private-body")
+        failure = urllib.error.HTTPError("https://example.invalid/", 502, "Bad Gateway", {}, body)
+        with patch.object(client.opener, "open", side_effect=failure), self.assertRaises(YQTHTTPError) as error:
+            client._request_json("GET", "/test", {})
+        self.assertEqual(error.exception.status, 502)
+        self.assertEqual(error.exception.body, "")
+        self.assertNotIn("private-", "".join(traceback.format_exception(error.exception)))
+
+    def test_transport_and_unexpected_responses(self) -> None:
+        client = YQTClient()
+        with patch.object(client.opener, "open", side_effect=urllib.error.URLError("private-session")):
+            with self.assertRaises(YQTConnectionError) as error:
+                client._request_json("GET", "/test", {})
+            self.assertNotIn("private-", "".join(traceback.format_exception(error.exception)))
+
+        with patch.object(client.opener, "open") as opener:
+            response = opener.return_value.__enter__.return_value
+            for request, raw in (
+                (client._request_json, b"private-body"),
+                (client._request_json_multipart, b"private-body"),
+                (client._request_bytes, b'{"unexpected":"private-body"}'),
+            ):
+                with self.subTest(request=request.__name__):
+                    response.read.return_value = raw
+                    with self.assertRaises(YQTError) as error:
+                        request("POST", "/test", {})
+                    self.assertNotIn("private-", "".join(traceback.format_exception(error.exception)))
+
+
 class AsyncClientTransportTestCase(unittest.IsolatedAsyncioTestCase):
+    async def test_poll_transport_errors_do_not_display_request_or_response_data(self) -> None:
+        session = MagicMock()
+        client = YQTApiClient(session, region="europe", loginname="example", password="test")
+        client.session_id = "private-session"
+        response = session.request.return_value.__aenter__.return_value
+        for status, expected in ((403, YQTAuthError), (500, YQTConnectionError), (200, YQTResponseError)):
+            with self.subTest(status=status):
+                response.status = status
+                response.text = AsyncMock(return_value="private-body")
+                with self.assertRaises(expected) as error:
+                    await client.async_find_last_position(make_watch())
+                self.assertNotIn("private-", "".join(traceback.format_exception(error.exception)))
+                if status != 200:
+                    self.assertEqual(str(error.exception), f"HTTP {status}")
+
+        response.status = 200
+        response.text = AsyncMock(side_effect=aiohttp.ClientPayloadError("private-session"))
+        with self.assertRaisesRegex(YQTConnectionError, "ClientPayloadError") as error:
+            await client.async_find_last_position(make_watch())
+        self.assertNotIn("private-", "".join(traceback.format_exception(error.exception)))
+
     async def test_login_retries_connection_timeouts(self) -> None:
         for connects in (True, False):
             with self.subTest(connects=connects):
@@ -550,7 +621,8 @@ class AsyncClientTransportTestCase(unittest.IsolatedAsyncioTestCase):
                 else:
                     with self.assertRaises(YQTConnectionError) as error:
                         await client.async_login()
-                    self.assertIs(error.exception.__cause__, failures[2])
+                    self.assertIn("ConnectionTimeoutError", str(error.exception))
+                    self.assertIsNone(error.exception.__cause__)
 
                 self.assertEqual(session.request.call_count, 3)
                 self.assertEqual(session.request.call_args_list, [session.request.call_args] * 3)
@@ -565,7 +637,8 @@ class AsyncClientTransportTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(YQTConnectionError) as error:
             await client.async_login()
 
-        self.assertIsInstance(error.exception.__cause__, aiohttp.SocketTimeoutError)
+        self.assertIn("SocketTimeoutError", str(error.exception))
+        self.assertIsNone(error.exception.__cause__)
         session.request.assert_called_once()
 
     def test_command_status_601_is_described_as_offline(self) -> None:
