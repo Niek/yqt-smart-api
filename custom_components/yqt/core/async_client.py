@@ -472,13 +472,12 @@ class YQTApiClient:
                     ),
                 ):
                     raise YQTCommandUnconfirmed(started) from None
-                raise YQTConnectionError(f"{operation} failed: {type(exc).__name__}") from None
-            raise YQTConnectionError(f"{operation} failed: {type(exc).__name__}") from exc
+            raise YQTConnectionError(f"{operation} failed: {type(exc).__name__}") from None
 
         if response.status in {401, 403}:
-            raise YQTAuthError(f"HTTP {response.status}: {raw}")
+            raise YQTAuthError(f"HTTP {response.status}")
         if response.status >= 400:
-            raise YQTConnectionError(f"HTTP {response.status}: {raw}")
+            raise YQTConnectionError(f"HTTP {response.status}")
 
         try:
             payload = self._decode_response(raw)
@@ -495,8 +494,8 @@ class YQTApiClient:
     def _decode_response(self, raw: str) -> dict[str, Any]:
         try:
             payload = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise YQTResponseError(None, f"server did not return JSON: {raw[:500]}", {}) from exc
+        except json.JSONDecodeError:
+            raise YQTResponseError(None, "server did not return JSON", {}) from None
 
         if not isinstance(payload, dict):
             raise YQTResponseError(None, "server returned a non-object JSON payload", {"payload": payload})

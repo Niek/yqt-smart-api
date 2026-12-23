@@ -116,7 +116,7 @@ class YQTAuthError(YQTError):
 
 class YQTHTTPError(YQTError):
     def __init__(self, status: int, body: str) -> None:
-        super().__init__(f"HTTP {status}: {body}")
+        super().__init__(f"HTTP {status}")
         self.status = status
         self.body = body
 
