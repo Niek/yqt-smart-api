@@ -23,6 +23,27 @@ from custom_components.yqt.core.protocol import (
 
 
 class LocationStateTestCase(unittest.TestCase):
+    def test_battery_only_response_preserves_fix_and_source(self):
+        watch = YQTWatch("watch", "internal", "g36f", "Watch", "Parent")
+        previous = build_watch_state(watch, {"data": [{
+            "lat": 3, "lng": 4, "positiondate": "2026-01-01 00:00:00", "datatype": "-3", "battery": 72,
+        }]})
+        response = {"status": "2", "data": [], "battery": "65"}
+        current = build_watch_state(watch, response, previous)
+        self.assertEqual(current.battery, 65)
+        self.assertEqual(previous.battery, 72)
+        self.assertEqual(current.last_fix, previous.last_fix)
+        self.assertEqual((current.latitude, current.longitude), (3, 4))
+        self.assertEqual(current.position_source, "wifi")
+        initial = build_watch_state(watch, response)
+        self.assertEqual(initial.battery, 65)
+        self.assertIsNone(initial.position_source)
+        self.assertIsNone(initial.last_fix)
+        for status, value in ((2, 0), (2, -1), (2, 101), (2, "bad"), (2, None), (601, 43)):
+            with self.subTest(status=status, value=value):
+                result = build_watch_state(watch, {"status": status, "battery": value}, previous)
+                self.assertEqual(result.battery, 72)
+
     def test_incomplete_position_keeps_last_fix_and_updates_battery(self):
         watch = YQTWatch("watch", "internal", "g36f", "Watch", "Parent")
         previous = YQTWatchState(watch, latitude=3, longitude=4, last_fix=datetime(2026, 1, 1, tzinfo=UTC))
@@ -409,6 +430,22 @@ class LocationButtonTestCase(unittest.IsolatedAsyncioTestCase):
         reset_poll.assert_not_called()
         self.later.return_value.assert_called_once()
         self.request.assert_called_once()
+
+    async def test_battery_only_push_read_updates_sensor_and_keeps_fallback(self):
+        from custom_components.yqt.sensor import YQTBatterySensor
+
+        sensor = YQTBatterySensor(self.coordinator, "watch")
+        await self.button.async_press()
+        self.readback.return_value = {"status": 2, "data": [], "battery": 65}
+        with patch.object(self.coordinator, "async_update_listeners") as notify:
+            await self.coordinator.async_location_notification("watch")
+            self.now.return_value = 104
+            await self.coordinator.async_location_notification("watch")
+        notify.assert_called_once()
+        self.assertEqual(sensor.native_value, 65)
+        self.assertEqual(self.coordinator.data["watch"].last_fix, self.old.last_fix)
+        self.later.return_value.assert_not_called()
+        self.assertIn("watch", self.coordinator._delayed_refreshes)
 
     async def test_stale_invalid_and_failed_push_reads_leave_fallback_active(self):
         await self.button.async_press()

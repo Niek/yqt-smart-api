@@ -13,24 +13,24 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
-    DND_POLL_INTERVAL,
     DOMAIN,
     LOCATION_CHECK_DELAYS,
     LOCATION_CHECK_TIMEOUT,
     LOCATION_CLOCK_SKEW,
     POLL_INTERVAL,
     REQUEST_LOCATION_REFRESH_DELAY,
+    SETTINGS_POLL_INTERVAL,
 )
 from .core.async_client import YQTApiClient, YQTCommandUnconfirmed
 from .core.protocol import (
     DEVICE_OFFLINE_STATUS,
-    DndPeriod,
     YQTAuthError,
     YQTError,
     YQTResponseError,
+    YQTWatchSettings,
     YQTWatchState,
     build_watch_state,
-    extract_dnd_periods,
+    extract_watch_settings,
     supports_dnd_schedule,
     valid_coordinates,
 )
@@ -151,7 +151,7 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
         return _fresh_fix(self.data.get(did), previous, earliest)
 
     async def _async_read_fix(self, did: str, previous: YQTWatchState | None, earliest: datetime) -> bool:
-        """Serialize position reads with polls and publish only a newer, valid fix."""
+        """Publish battery-only updates without confirming a location request."""
         generation = self._location_generation.get(did)
         async with asyncio.timeout(LOCATION_CHECK_TIMEOUT), self._position_lock:
             state = self.data.get(did)
@@ -165,12 +165,14 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
             if generation != self._location_generation.get(did):
                 return False
             updated = build_watch_state(state.watch, response, state)
-            if not _fresh_fix(updated, previous, earliest):
+            fresh = _fresh_fix(updated, previous, earliest)
+            battery_only = updated.last_poll_status == 2 and not response.get("data") and updated.battery != state.battery
+            if not fresh and not battery_only:
                 return False
             # A targeted read must not reset the poll interval for other watches.
             self.data = {**self.data, did: updated}
             self.async_update_listeners()
-            return True
+            return fresh
 
     async def async_location_notification(self, did: str) -> None:
         """Treat a push as a hint and keep the fallback until HTTP confirms a fix."""
@@ -215,26 +217,26 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
         self._delayed_refreshes[did] = async_call_later(self.hass, REQUEST_LOCATION_REFRESH_DELAY, refresh)
 
 
-class YQTDndSettingsCoordinator(DataUpdateCoordinator[dict[str, list[DndPeriod] | None]]):
+class YQTSettingsCoordinator(DataUpdateCoordinator[dict[str, YQTWatchSettings]]):
     """Poll settings independently so failures do not interrupt location updates."""
 
     def __init__(self, hass: HomeAssistant, client: YQTApiClient, main_coordinator: YQTDataUpdateCoordinator) -> None:
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_dnd_settings",
-            update_interval=DND_POLL_INTERVAL,
+            name=f"{DOMAIN}_settings",
+            update_interval=SETTINGS_POLL_INTERVAL,
         )
         self.client = client
         self._main_coordinator = main_coordinator
 
-    async def _async_update_data(self) -> dict[str, list[DndPeriod] | None]:
-        results: dict[str, list[DndPeriod] | None] = {}
+    async def _async_update_data(self) -> dict[str, YQTWatchSettings]:
+        results: dict[str, YQTWatchSettings] = {}
         for did, state in self._main_coordinator.data.items():
             if not supports_dnd_schedule(state.watch.config):
                 continue
             try:
-                results[did] = extract_dnd_periods(await self.client.async_find_set_info(did))
+                results[did] = extract_watch_settings(await self.client.async_find_set_info(did))
             except YQTAuthError as exc:
                 raise ConfigEntryAuthFailed(str(exc)) from exc
             except YQTError as exc:

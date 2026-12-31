@@ -211,6 +211,12 @@ Position responses include `battery` and a `data` list. Position rows can
 contain `lat`, `lng`, `speed`, `direction`, `positiondate`, `address`,
 `tmp_wifi`, cell-tower data, and related fields.
 
+The absolute value of `datatype` identifies the position source. Values
+`1`, `2`, and `3` indicate GPS, cell towers (LBS), and Wi-Fi respectively.
+For status `2` with no position rows, the app accepts a positive top-level
+`battery` reading while keeping the cached fix. A zero in this response
+means no battery reading.
+
 Observed quirks:
 
 - `v2_findAlarmInfo` can return status `2`, “No new data”, for a valid empty
@@ -231,8 +237,12 @@ APK `1.1.5` (version code 16) uses these DND endpoints:
 | Four-slot DND write | `POST /S10APP/upNewDndSetInfo` | `sid`, `did`, `did_id`, four `new_dndN` strings and four `new_dndN_open` flags |
 
 The write endpoint has no `/app/{sid}` prefix. Both use the existing signed,
-encrypted transport. Settings reads also return phone numbers; HA retains
-only parsed DND periods. The CLI exposes the full response for inspection.
+encrypted transport. Settings reads also return phone numbers. HA retains
+only parsed DND periods and the location update mode. The CLI exposes the
+full response for inspection.
+
+The app maps `upinterval` to Follow (`60` seconds), every 5 minutes (`300`),
+Normal (`600`), Power saving (`3600`), or Sleep (`60000`, manual positioning).
 
 The APK selects this four-slot flow for watches with configuration `DC:2`.
 Its settings and UI rules are:

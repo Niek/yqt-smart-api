@@ -6,8 +6,8 @@ from .const import (
     ATTR_PERIODS,
     CONF_LOGINNAME,
     CONF_PASSWORD,
-    CONF_REGION,
     CONF_PROTOCOL,
+    CONF_REGION,
     DEFAULT_PROTOCOL,
     DOMAIN,
     PROTOCOL_YQT,
@@ -43,11 +43,10 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     import aiohttp
-
     from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
+    from .coordinator import YQTDataUpdateCoordinator, YQTSettingsCoordinator
     from .core.async_client import YQTApiClient
-    from .coordinator import YQTDataUpdateCoordinator, YQTDndSettingsCoordinator
 
     session = async_create_clientsession(
         hass,
@@ -64,14 +63,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
 
     # Settings failures must not block location setup.
-    dnd_coordinator = YQTDndSettingsCoordinator(hass, client, coordinator)
-    await dnd_coordinator.async_refresh()
+    settings_coordinator = YQTSettingsCoordinator(hass, client, coordinator)
+    await settings_coordinator.async_refresh()
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = {
         "client": client,
         "coordinator": coordinator,
-        "dnd_coordinator": dnd_coordinator,
+        "settings_coordinator": settings_coordinator,
     }
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -97,7 +96,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
         return
 
     import voluptuous as vol
-    from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er, target
+    from homeassistant.helpers import config_validation as cv
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.helpers import target
 
     from .core.protocol import MAX_DND_PERIODS, DndPeriod, supports_dnd_schedule
 
@@ -154,7 +156,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             except YQTError as exc:
                 raise HomeAssistantError(str(exc)) from exc
 
-            await runtime["dnd_coordinator"].async_request_refresh()
+            await runtime["settings_coordinator"].async_request_refresh()
 
     hass.services.async_register(
         DOMAIN,

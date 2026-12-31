@@ -63,6 +63,24 @@
       },
       "dnd_schedule": {
         "name": "Do Not Disturb schedule"
+      },
+      "position_source": {
+        "name": "Position source",
+        "state": {
+          "gps": "GPS",
+          "lbs": "Cell towers (LBS)",
+          "wifi": "Wi-Fi"
+        }
+      },
+      "location_update_mode": {
+        "name": "Location update mode",
+        "state": {
+          "follow": "Follow (every minute)",
+          "five_minutes": "Every 5 minutes",
+          "normal": "Normal (every 10 minutes)",
+          "power_saving": "Power saving (hourly)",
+          "sleep": "Sleep (manual)"
+        }
       }
     },
     "binary_sensor": {

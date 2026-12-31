@@ -27,4 +27,4 @@ LOCATION_CHECK_TIMEOUT = 10
 LOCATION_CLOCK_SKEW = timedelta(seconds=30)
 
 # Settings change less often than location and are polled independently.
-DND_POLL_INTERVAL = timedelta(minutes=30)
+SETTINGS_POLL_INTERVAL = timedelta(minutes=30)

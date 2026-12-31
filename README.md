@@ -67,6 +67,8 @@ Each watch becomes a device with:
 
 - a `device_tracker` with the last known position
 - battery, last-fix and speed sensors
+- a position source sensor showing GPS, cell towers (LBS), or Wi-Fi for the last fix
+- a read-only location update mode sensor on watches with shared settings (`DC == 2`)
 - a stale-location binary sensor
 - a button to request a fresh location
 - diagnostic sensors for nearby Wi-Fi access points and cell towers (disabled by default)
@@ -79,6 +81,11 @@ notification triggers a position check for that watch. If **Request location**
 is acknowledged and no fresh fix arrives, Home Assistant checks again after
 20 seconds. Each watch has its own timer. Both YQT and SeTracker2 keep
 polling every five minutes.
+
+Battery readings can update without changing the last fix or its source.
+**Location update mode** shows how often the watch is configured to report
+its position. Sleep mode means manual positioning. Home Assistant reads this
+setting alongside the DND schedule every 30 minutes.
 
 If **Request location** loses the server reply, the integration checks for
 a newer fix at 20, 35 and 50 seconds without sending the command again.

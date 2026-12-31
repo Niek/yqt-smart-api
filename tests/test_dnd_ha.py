@@ -18,8 +18,13 @@ class DndHomeAssistantTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from homeassistant.config_entries import ConfigEntry
         from homeassistant.core import HomeAssistant
-        from homeassistant.helpers import frame, device_registry as dr, entity_registry as er, area_registry as ar, label_registry as lr
-        from custom_components.yqt.coordinator import YQTDndSettingsCoordinator
+        from homeassistant.helpers import area_registry as ar
+        from homeassistant.helpers import device_registry as dr
+        from homeassistant.helpers import entity_registry as er
+        from homeassistant.helpers import frame
+        from homeassistant.helpers import label_registry as lr
+
+        from custom_components.yqt.coordinator import YQTSettingsCoordinator
 
         self.config_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.config_dir.cleanup)
@@ -31,8 +36,8 @@ class DndHomeAssistantTestCase(unittest.IsolatedAsyncioTestCase):
         self.client.session_id = "test-session"
         self.client._watches = {self.watch.did: self.watch}
         self.main = SimpleNamespace(data={self.watch.did: YQTWatchState(self.watch)})
-        self.dnd = YQTDndSettingsCoordinator(self.hass, self.client, self.main)
-        self.runtime = {"client": self.client, "coordinator": self.main, "dnd_coordinator": self.dnd}
+        self.dnd = YQTSettingsCoordinator(self.hass, self.client, self.main)
+        self.runtime = {"client": self.client, "coordinator": self.main, "settings_coordinator": self.dnd}
         self.entry = ConfigEntry(
             domain=DOMAIN, title="Test", version=1, minor_version=1, data={}, options={},
             source="user", unique_id=None, discovery_keys={}, subentries_data=None,
@@ -161,8 +166,8 @@ class DndHomeAssistantTestCase(unittest.IsolatedAsyncioTestCase):
             refresh.assert_not_awaited()
 
     async def test_sensor_exposes_only_enabled_periods_and_keeps_errors_unknown(self):
-        from custom_components.yqt.sensor import YQTDndSensor
         from custom_components.yqt.core.protocol import dnd_schedule_fields
+        from custom_components.yqt.sensor import YQTDndSensor
 
         fields = {**dnd_schedule_fields([]), "sosnumber1": "redacted"}
         sensor = YQTDndSensor(self.dnd, self.watch)
@@ -189,6 +194,47 @@ class DndHomeAssistantTestCase(unittest.IsolatedAsyncioTestCase):
         self.dnd.data = {}
         self.assertIsNone(sensor.native_value)
         self.assertTrue(sensor.available)
+
+    async def test_location_sensors_reuse_position_and_settings_reads(self):
+        from custom_components.yqt.core.protocol import (
+            build_watch_state,
+            dnd_schedule_fields,
+        )
+        from custom_components.yqt.sensor import async_setup_entry
+
+        self.add_watch("legacy", "DC:1")
+        entities = []
+        await async_setup_entry(self.hass, self.entry, entities.extend)
+        sensors = {sensor.unique_id: sensor for sensor in entities}
+        source = sensors["test-watch_position_source"]
+        mode = sensors["test-watch_location_update_mode"]
+        dnd = sensors["test-watch_dnd_schedule"]
+        self.assertIn("legacy_position_source", sensors)
+        self.assertNotIn("legacy_location_update_mode", sensors)
+        for value, expected in ((1, "gps"), ("-2", "lbs"), (3, "wifi"), (4, None), (None, None)):
+            with self.subTest(datatype=value):
+                row = {"lat": 1, "lng": 2, "datatype": value}
+                self.main.data[self.watch.did] = build_watch_state(self.watch, {"data": [row]})
+                self.assertEqual(source.native_value, expected)
+
+        for value, expected in ((60, "follow"), (300, "five_minutes"), (600, "normal"),
+                                (3600, "power_saving"), ("60000", "sleep"), (61, None), (None, None)):
+            fields = {**dnd_schedule_fields([]), "upinterval": value}
+            with (
+                self.subTest(upinterval=value),
+                patch.object(self.client, "async_find_set_info", return_value={"data": [fields]}) as read,
+            ):
+                self.dnd.data = await self.dnd._async_update_data()
+                read.assert_awaited_once_with(self.watch.did)
+                self.assertEqual(mode.native_value, expected)
+                self.assertEqual(dnd.native_value, "off")
+
+        with patch.object(self.client, "async_find_set_info", return_value={"data": {"upinterval": 60000}}):
+            self.dnd.data = await self.dnd._async_update_data()
+        self.assertEqual(mode.native_value, "sleep")
+        self.assertIsNone(dnd.native_value)
+        self.dnd.data = {}
+        self.assertIsNone(mode.native_value)
 
     async def test_poll_skips_legacy_watches_and_isolates_settings_errors(self):
         legacy = YQTWatch("legacy", "legacy-id", "old", "Old", "Parent", config="DC:1")

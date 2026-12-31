@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfSpeed
 from homeassistant.core import HomeAssistant
@@ -11,8 +15,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import YQTDndSettingsCoordinator
-from .core.protocol import YQTWatch, supports_dnd_schedule
+from .coordinator import YQTSettingsCoordinator
+from .core.protocol import (
+    LOCATION_UPDATE_MODES,
+    POSITION_SOURCES,
+    YQTWatch,
+    YQTWatchSettings,
+    supports_dnd_schedule,
+)
 from .entity import YQTEntity, watch_device_info
 
 
@@ -23,16 +33,18 @@ async def async_setup_entry(
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
     coordinator = runtime["coordinator"]
-    dnd_coordinator = runtime["dnd_coordinator"]
+    settings_coordinator = runtime["settings_coordinator"]
     entities = []
-    for did in coordinator.data:
+    for did, state in coordinator.data.items():
         entities.append(YQTBatterySensor(coordinator, did))
         entities.append(YQTLastFixSensor(coordinator, did))
+        entities.append(YQTPositionSourceSensor(coordinator, did))
         entities.append(YQTSpeedSensor(coordinator, did))
         entities.append(YQTWifiAccessPointsSensor(coordinator, did))
         entities.append(YQTCellTowersSensor(coordinator, did))
-        if supports_dnd_schedule(coordinator.data[did].watch.config):
-            entities.append(YQTDndSensor(dnd_coordinator, coordinator.data[did].watch))
+        if supports_dnd_schedule(state.watch.config):
+            entities.append(YQTDndSensor(settings_coordinator, state.watch))
+            entities.append(YQTLocationUpdateModeSensor(settings_coordinator, state.watch))
     async_add_entities(entities)
 
 
@@ -62,6 +74,21 @@ class YQTLastFixSensor(YQTEntity, SensorEntity):
     @property
     def native_value(self):
         return self.snapshot.last_fix
+
+
+class YQTPositionSourceSensor(YQTEntity, SensorEntity):
+    _attr_translation_key = "position_source"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options: ClassVar[list[str]] = list(POSITION_SOURCES.values())
+    _attr_icon = "mdi:map-marker-radius"
+
+    def __init__(self, coordinator, did: str) -> None:
+        super().__init__(coordinator, did)
+        self._attr_unique_id = f"{did}_position_source"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.snapshot.position_source
 
 
 class YQTSpeedSensor(YQTEntity, SensorEntity):
@@ -115,22 +142,40 @@ class YQTCellTowersSensor(YQTEntity, SensorEntity):
         return {"cell_towers": self.snapshot.cell_towers}
 
 
-class YQTDndSensor(CoordinatorEntity[YQTDndSettingsCoordinator], SensorEntity):
-    """Configured schedule, not the watch's current DND state."""
-
+class YQTSettingsSensor(CoordinatorEntity[YQTSettingsCoordinator], SensorEntity):
     _attr_has_entity_name = True
-    _attr_translation_key = "dnd_schedule"
-    _attr_icon = "mdi:bell-sleep"
 
-    def __init__(self, coordinator: YQTDndSettingsCoordinator, watch: YQTWatch) -> None:
+    def __init__(self, coordinator: YQTSettingsCoordinator, watch: YQTWatch) -> None:
         super().__init__(coordinator)
         self._did = watch.did
-        self._attr_unique_id = f"{watch.did}_dnd_schedule"
+        self._attr_unique_id = f"{watch.did}_{self._attr_translation_key}"
         self._attr_device_info = watch_device_info(watch)
 
     @property
+    def settings(self) -> YQTWatchSettings:
+        return (self.coordinator.data or {}).get(self._did) or YQTWatchSettings(None, None)
+
+
+class YQTLocationUpdateModeSensor(YQTSettingsSensor):
+    _attr_translation_key = "location_update_mode"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options: ClassVar[list[str]] = list(LOCATION_UPDATE_MODES.values())
+    _attr_icon = "mdi:map-clock"
+
+    @property
     def native_value(self) -> str | None:
-        periods = (self.coordinator.data or {}).get(self._did)
+        return self.settings.location_update_mode
+
+
+class YQTDndSensor(YQTSettingsSensor):
+    """Configured schedule, not the watch's current DND state."""
+
+    _attr_translation_key = "dnd_schedule"
+    _attr_icon = "mdi:bell-sleep"
+
+    @property
+    def native_value(self) -> str | None:
+        periods = self.settings.dnd_periods
         if periods is None:
             return None
         return "; ".join(str(period) for period in periods) or "off"
@@ -138,7 +183,7 @@ class YQTDndSensor(CoordinatorEntity[YQTDndSettingsCoordinator], SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         attributes: dict[str, Any] = {}
-        periods = (self.coordinator.data or {}).get(self._did)
+        periods = self.settings.dnd_periods
         if periods is not None:
             attributes["periods"] = [
                 {

@@ -19,6 +19,14 @@ SIGN_PREFIX = "SECRPRO"
 SUCCESS_STATUSES = {1, 4}
 DEVICE_OFFLINE_STATUS = 601
 DEVICE_OFFLINE_MESSAGE = "Device is offline. Check coverage or settings."
+POSITION_SOURCES = {1: "gps", 2: "lbs", 3: "wifi"}
+LOCATION_UPDATE_MODES = {
+    60: "follow",
+    300: "five_minutes",
+    600: "normal",
+    3600: "power_saving",
+    60000: "sleep",  # Manual positioning, not a duration.
+}
 DEVICE_META_KEYS = (
     "didstr",
     "didrole",
@@ -168,6 +176,10 @@ class YQTWatchState:
     last_poll_status: int | None = None
     last_poll_message: str = ""
 
+    @property
+    def position_source(self) -> str | None:
+        return POSITION_SOURCES.get(abs(coerce_int(self.raw_position.get("datatype")) or 0))
+
 
 @dataclass(frozen=True, slots=True)
 class DndPeriod:
@@ -218,17 +230,35 @@ class DndPeriod:
         return cls(start, end, frozenset(DND_WEEKDAY_NAMES.index(name) for name in names))
 
 
-def extract_dnd_periods(payload: dict[str, Any]) -> list[DndPeriod] | None:
-    """Read enabled, non-empty slots; incomplete or corrupt enabled schedules are unknown."""
+@dataclass(frozen=True, slots=True)
+class YQTWatchSettings:
+    dnd_periods: list[DndPeriod] | None
+    location_update_mode: str | None
+
+
+def _settings_row(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
-        return None
-    source: dict[str, Any] = payload
+        return {}
     data = payload.get("data")
     if isinstance(data, dict):
-        source = data
-    elif isinstance(data, list) and data and isinstance(data[0], dict):
-        source = data[0]
+        return data
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    return payload
 
+
+def extract_watch_settings(payload: dict[str, Any]) -> YQTWatchSettings:
+    """Keep only the settings used by the sensors, excluding private fields."""
+    interval = coerce_int(_settings_row(payload).get("upinterval"))
+    return YQTWatchSettings(
+        dnd_periods=extract_dnd_periods(payload),
+        location_update_mode=LOCATION_UPDATE_MODES.get(interval) if interval is not None else None,
+    )
+
+
+def extract_dnd_periods(payload: dict[str, Any]) -> list[DndPeriod] | None:
+    """Read enabled, non-empty slots; incomplete or corrupt enabled schedules are unknown."""
+    source = _settings_row(payload)
     periods: list[DndPeriod] = []
     for index in range(1, MAX_DND_PERIODS + 1):
         if f"new_dnd{index}" not in source or f"new_dnd{index}_open" not in source:
@@ -543,17 +573,13 @@ def build_watch_state(
     first_row = next((row for row in rows if isinstance(row, dict)), None) if isinstance(rows, list) else None
 
     if first_row is None:
-        if previous is not None:
-            return replace(
-                previous,
-                watch=watch,
-                raw_response=response,
-                last_poll_status=status,
-                last_poll_message=message,
-            )
-
-        return YQTWatchState(
+        # Status 2 can carry a battery update without a fix. Zero means no reading.
+        battery = coerce_int(response.get("battery")) if status == 2 else None
+        state = previous or YQTWatchState(watch)
+        return replace(
+            state,
             watch=watch,
+            battery=battery if battery is not None and 0 < battery <= 100 else state.battery,
             raw_response=response,
             last_poll_status=status,
             last_poll_message=message,

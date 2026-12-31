@@ -63,6 +63,24 @@
       },
       "dnd_schedule": {
         "name": "Розклад «Не турбувати»"
+      },
+      "position_source": {
+        "name": "Джерело координат",
+        "state": {
+          "gps": "GPS",
+          "lbs": "Базові станції (LBS)",
+          "wifi": "Wi-Fi"
+        }
+      },
+      "location_update_mode": {
+        "name": "Режим оновлення координат",
+        "state": {
+          "follow": "Відстеження (щохвилини)",
+          "five_minutes": "Кожні 5 хвилин",
+          "normal": "Звичайний (кожні 10 хвилин)",
+          "power_saving": "Енергозбереження (щогодини)",
+          "sleep": "Сон (вручну)"
+        }
       }
     },
     "binary_sensor": {
