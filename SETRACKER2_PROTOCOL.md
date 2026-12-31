@@ -115,9 +115,11 @@ CRED_KEY = 87fe6ba20a09adc5ef5183ac26cf509b
 CRED_IV  = 125648f3f4f79c928d6fd7145ca6100a
 ```
 
-Credential keys are also hex-encoded binary values. Native strings use JNI
-Modified UTF-8; the client accepts ASCII credentials without NUL only. Whether
-the server requires or validates `newpassword` is unverified.
+The credential key and IV are hex-encoded binary values. The result is 66
+uppercase hex characters, including a leading zero for checksums below
+`0x10`. Native strings use JNI Modified UTF-8. The SeTracker2 client accepts
+ASCII credentials without NUL only. Whether the SeTracker2 server requires
+or validates `newpassword` is unverified.
 
 ## Verification
 
@@ -148,3 +150,83 @@ Additional endpoint details remain unverified: a public `v2_findAlarmInfo`
 alias, `ry_findDidRoomCountInfo` device counters, and per-query `type` values.
 The existing YQT alarm-history path uses `/app/{sid}/S10APP/`; a public alias
 or clock-list interpretation has not been established.
+
+## YQT Smart protocol
+
+This section covers YQT Smart 1.1.8 (`com.tgelec.yqtsmart`) on the Europe
+API (`:11001`). SeTracker2 on `:9401` supports `D3` and HTTP position reads.
+MQTT delivery on SeTracker2 remains unverified.
+
+### Login and sessions
+
+YQT Smart sends both `password` and `newpassword` to
+`POST /app/public/S10APP/v2_new_userLogin2` with `version=1.0.5`,
+`appid=aaagg11145` and `flag=394`. It uses the [YQT transport](REVERSE_ENGINEERING.md#encrypted-envelope)
+and the same two [credential calculations](#login) as SeTracker2.
+
+The app calls `NativeUtils.createSign(mode, loginname, password)` with the
+original credentials for each field. Mode 1 returns the lowercase SHA-256
+hex digest of the lowercase MD5 hex string. Mode 2 returns the 66-character
+`newpassword` value defined above.
+
+The app caches nonempty `forceNewPasswordAlgo` values from
+`GET /app/public/S10APP/v2_getNoticeInfo` (`flag=394`, `appId=aaagg11145`).
+An empty or missing value leaves the cached setting unchanged.
+
+| Cached `forceNewPasswordAlgo` | `password` | `newpassword` |
+| --- | --- | --- |
+| Unset or any value other than `"1"` | Mode 1 | Mode 2 |
+| `"1"` | Mode 2 | Mode 2 |
+
+Both modes in the app's ARM64 library `libnative-lib_other_en_3.so` matched
+[`SeTracker2Transport._password_params`](custom_components/yqt/core/setracker2.py)
+for 53 synthetic ASCII cases. Three additional Unicode BMP cases matched
+the formulas outside the client's ASCII-only check.
+
+On 2026-12-31, the Europe notice response included `forceNewPasswordAlgo="0"`
+even though it returned `status=2`. A live login using both fields in that
+configuration returned `status=1` and a session ID. The app supports email
+and authenticator verification. The test account received no challenge.
+The test did not establish whether the server requires `newpassword` or
+how it handles the forced mode.
+
+Use the same authenticated HTTP client for commands and position reads.
+In a G36F test, a separate client using the same session ID received
+`code=607`. The authenticated client received `code=200`.
+
+### MQTT location notifications
+
+1. Subscribe to `push/<token>` on `europe.myaqsh.com:8883` over TLS. Use
+   a separate receiver identity to avoid replacing the phone's registration.
+2. Send a signed `POST /S10APP/bindUser` to the YQT API. Set `userId` and
+   `userNick` to the login name, `appId=aaagg11145`, `pushType=mqtt`,
+   `platform=1`, `imei` to the receiver ID and both `softToken` and
+   `deviceToken` to the topic token. Include `language`, `timestamppp`,
+   `sign_flag` and `push_open=1`. Set `push_open=0` to disable the receiver.
+3. For `v2_sendOrder`, append `&locate_push=1` to the `D3` command in
+   `sendurl` and supply `loginname` as a separate field. The app omits both
+   when notifications are disabled.
+4. Decode the MQTT envelope and parse each `messageList[].body` as JSON.
+   For `type=94`, match `did` to the watch and fetch `v2_findLastPosition`.
+   The notification carries no coordinates.
+
+In one live G36F test in Europe, type `94` arrived 6.7 seconds after the
+request. The HTTP read returned a fresh fix at 7.1 seconds. A second read
+at 20 seconds returned the same fix. Delivery for autonomous watch updates
+remains unverified.
+
+Home Assistant uses HTTP polling every five minutes and refreshes 20 seconds
+after an acknowledged request. It does not subscribe to MQTT.
+
+### Chat and watch capabilities
+
+The app sends the `X-Encrypt-Index` header with multipart `addTalkNewInfo`
+uploads. Live chat uploads remain unverified.
+
+| Feature | Required device flag | API field or operation |
+| --- | --- | --- |
+| Wear detection setting | `FLS > 0` | `wear_check_open`, command `D331` |
+| Activity summaries | `YD=4` | `findA6SportData` |
+| Phonebook management | `TB=7` | `v2_newPhoneBook` |
+
+The tested G36F and G36D watches did not advertise these capabilities.
