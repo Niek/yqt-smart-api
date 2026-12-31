@@ -390,3 +390,158 @@ class LocationButtonTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.later.call_args.args[1], 20)
         self.readback.assert_not_awaited()
         self.dismiss.assert_called_once()
+
+    async def test_push_refreshes_only_the_notified_watch_and_cancels_fallback(self):
+        await self.button.async_press()
+        other = YQTWatch("other", "other-internal", "g36f", "Other", "Parent")
+        self.coordinator.data["other"] = other_state = YQTWatchState(other)
+        with (
+            patch.object(self.coordinator, "async_update_listeners") as notify,
+            patch.object(self.coordinator, "async_set_updated_data") as reset_poll,
+        ):
+            await self.coordinator.async_location_notification("unknown")
+            await self.coordinator.async_location_notification("watch")
+            await self.coordinator.async_location_notification("watch")
+        self.readback.assert_awaited_once_with(self.watch)
+        self.assertIs(self.coordinator.data["other"], other_state)
+        self.assertGreater(self.coordinator.data["watch"].last_fix, self.old.last_fix)
+        notify.assert_called_once()
+        reset_poll.assert_not_called()
+        self.later.return_value.assert_called_once()
+        self.request.assert_called_once()
+
+    async def test_stale_invalid_and_failed_push_reads_leave_fallback_active(self):
+        await self.button.async_press()
+        self.readback.side_effect = [self.position(-90), {"data": []}, YQTConnectionError("failed"), TimeoutError()]
+        for t in (100, 104, 108, 112):
+            self.now.return_value = t
+            await self.coordinator.async_location_notification("watch")
+        self.assertEqual(self.readback.await_count, 4)
+        self.assertIs(self.coordinator.data["watch"], self.old)
+        self.later.return_value.assert_not_called()
+        with patch.object(self.coordinator, "async_request_refresh") as refresh:
+            self.later.call_args.args[2](datetime.now(UTC))
+            await self.hass.async_block_till_done()
+            refresh.assert_awaited_once()
+        self.request.assert_called_once()
+
+    def add_other_watch(self):
+        other = YQTWatch("other", "other-internal", "g36f", "Other", "Parent")
+        self.client._watches["other"] = other
+        self.coordinator.data["other"] = YQTWatchState(other)
+        return other
+
+    async def test_push_does_not_cancel_another_watch_fallback(self):
+        other = self.add_other_watch()
+        first, second = MagicMock(), MagicMock()
+        self.later.side_effect = [first, second]
+        await self.button.async_press()
+        await self.coordinator.async_request_location("other")
+        await self.coordinator.async_location_notification("watch")
+        first.assert_called_once()
+        second.assert_not_called()
+        await self.coordinator.async_location_notification("other")
+        second.assert_called_once()
+        self.assertEqual(self.readback.await_args_list, [call(self.watch), call(other)])
+
+    async def test_staggered_watches_each_get_a_full_twenty_second_fallback(self):
+        self.add_other_watch()
+        await self.button.async_press()
+        self.now.return_value += 19
+        await self.coordinator.async_request_location("other")
+        self.assertEqual([args.args[1] for args in self.later.call_args_list], [20, 20])
+        with patch.object(self.coordinator, "async_request_refresh") as refresh:
+            for count, timer in enumerate(self.later.call_args_list, 1):
+                timer.args[2](datetime.now(UTC))
+                await self.hass.async_block_till_done()
+                self.assertEqual(refresh.await_count, count)
+        self.assertEqual(self.request.call_count, 2)
+
+    async def test_repeat_ack_replaces_only_its_timer_and_unload_cancels_both(self):
+        self.add_other_watch()
+        first, other, replacement = MagicMock(), MagicMock(), MagicMock()
+        self.later.side_effect = [first, other, replacement]
+        await self.button.async_press()
+        await self.coordinator.async_request_location("other")
+        await self.button.async_press()
+        first.assert_called_once()
+        other.assert_not_called()
+        replacement.assert_not_called()
+        self.coordinator.async_cancel_delayed_refresh()
+        first.assert_called_once()
+        other.assert_called_once()
+        replacement.assert_called_once()
+
+    async def test_failed_repeat_command_preserves_pending_fallback(self):
+        from homeassistant.exceptions import HomeAssistantError
+
+        await self.button.async_press()
+        self.response.text.return_value = '{"code":400,"message":"invalid command"}'
+        with self.assertRaises(HomeAssistantError):
+            await self.button.async_press()
+        self.later.assert_called_once()
+        self.later.return_value.assert_not_called()
+
+    async def start_earlier_push_read(self):
+        """Hold a read whose result is newer than the cache but predates the press."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def old_read(_watch):
+            started.set()
+            await release.wait()
+            return self.position(-12)
+
+        self.readback.side_effect = old_read
+        earlier = asyncio.create_task(self.coordinator.async_location_notification("watch"))
+        await asyncio.wait_for(started.wait(), 2)
+        return earlier, release
+
+    async def test_pre_command_push_read_cannot_cancel_new_fallback(self):
+        earlier, release = await self.start_earlier_push_read()
+        await self.button.async_press()
+        release.set()
+        await earlier
+        self.later.assert_called_once()
+        self.later.return_value.assert_not_called()
+        # A real message for the new command must bypass the older duplicate window.
+        self.readback.side_effect = None
+        await self.coordinator.async_location_notification("watch")
+        self.later.return_value.assert_called_once()
+        self.assertEqual(self.readback.await_count, 2)
+
+    async def test_pre_command_push_finishing_before_ack_still_schedules_fallback(self):
+        earlier, release = await self.start_earlier_push_read()
+
+        async def acknowledge():
+            release.set()
+            await earlier
+            return '{"code":200}'
+
+        self.response.text.side_effect = acknowledge
+        await self.button.async_press()
+        self.later.assert_called_once()
+        self.later.return_value.assert_not_called()
+
+    async def test_push_before_ack_does_not_trigger_another_read(self):
+        async def early_fix():
+            await self.coordinator.async_location_notification("watch")
+            return '{"code":200}'
+
+        self.response.text.side_effect = early_fix
+        await self.button.async_press()
+        self.later.assert_not_called()
+        self.readback.assert_awaited_once_with(self.watch)
+        self.request.assert_called_once()
+
+    async def test_push_during_lost_ack_recovery_does_not_repeat_command(self):
+        self.response.text.side_effect = TimeoutError()
+
+        async def during_wait(_delay):
+            await self.coordinator.async_location_notification("watch")
+
+        self.sleep.side_effect = during_wait
+        await self.button.async_press()
+        self.readback.assert_awaited_once_with(self.watch)
+        self.request.assert_called_once()
+        self.later.assert_not_called()

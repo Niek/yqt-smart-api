@@ -38,6 +38,17 @@ from .core.protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 
+def _fresh_fix(state: YQTWatchState | None, previous: YQTWatchState | None, earliest: datetime) -> bool:
+    baseline = previous.last_fix if previous and valid_coordinates(previous.latitude, previous.longitude) else None
+    return (
+        state is not None
+        and valid_coordinates(state.latitude, state.longitude)
+        and state.last_fix is not None
+        and state.last_fix >= earliest
+        and (baseline is None or state.last_fix > baseline)
+    )
+
+
 class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
     def __init__(self, hass: HomeAssistant, client: YQTApiClient) -> None:
         super().__init__(
@@ -47,9 +58,11 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
             update_interval=POLL_INTERVAL,
         )
         self.client = client
-        self._delayed_refresh_unsub: CALLBACK_TYPE | None = None
+        self._delayed_refreshes: dict[str, CALLBACK_TYPE] = {}
         self._location_requests: dict[str, asyncio.Task[None]] = {}
         self._position_lock = asyncio.Lock()
+        self._location_generation: dict[str, int] = {}
+        self._last_notification: dict[str, float] = {}
 
     async def _async_update_data(self) -> dict[str, YQTWatchState]:
         try:
@@ -84,7 +97,11 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
             del self._location_requests[did]
 
     async def _async_request_location(self, did: str) -> None:
+        # A new command invalidates earlier reads and starts a new duplicate window.
+        self._location_generation[did] = self._location_generation.get(did, 0) + 1
+        self._last_notification.pop(did, None)
         previous = self.data.get(did)
+        earliest = datetime.now(UTC).replace(microsecond=0) - LOCATION_CLOCK_SKEW
         try:
             await self.client.async_request_location(did)
         except YQTCommandUnconfirmed as exc:
@@ -107,7 +124,10 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
         except YQTError as exc:
             raise UpdateFailed(str(exc)) from exc
         else:
-            self._async_schedule_delayed_refresh()
+            # A notification can race the command acknowledgement.
+            self._cancel_refresh(did)
+            if not _fresh_fix(self.data.get(did), previous, earliest):
+                self._async_schedule_delayed_refresh(did)
 
         persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_{did}_offline")
 
@@ -116,42 +136,64 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
         # Use the actual command attempt, excluding time spent reauthenticating.
         sent_at = datetime.now(UTC) - timedelta(seconds=monotonic() - started)
         earliest = sent_at.replace(microsecond=0) - LOCATION_CLOCK_SKEW
-        baseline = previous.last_fix if previous and valid_coordinates(previous.latitude, previous.longitude) else None
-
-        def fresh(state: YQTWatchState | None) -> bool:
-            return (
-                state is not None
-                and valid_coordinates(state.latitude, state.longitude)
-                and state.last_fix is not None
-                and state.last_fix >= earliest
-                and (baseline is None or state.last_fix > baseline)
-            )
 
         for delay in LOCATION_CHECK_DELAYS:
             await sleep(max(0, started + delay - monotonic()))
-            # A regular poll may already have delivered a fix during the wait.
-            if fresh(self.data.get(did)):
+            if _fresh_fix(self.data.get(did), previous, earliest):
                 return True
             try:
-                async with asyncio.timeout(LOCATION_CHECK_TIMEOUT), self._position_lock:
-                    state = self.data.get(did)
-                    if state is None:
-                        return False
-                    if fresh(state):
-                        return True
-                    response = await self.client.async_find_last_position(state.watch)
-                    updated = build_watch_state(state.watch, response, state)
-                    if fresh(updated):
-                        # A single-watch update must not postpone the regular
-                        # poll for every other watch on the account.
-                        self.data = {**self.data, did: updated}
-                        self.async_update_listeners()
-                        return True
+                if await self._async_read_fix(did, previous, earliest):
+                    return True
             except YQTAuthError as exc:
                 raise ConfigEntryAuthFailed(str(exc)) from exc
             except (TimeoutError, YQTError) as exc:
                 _LOGGER.debug("Could not check for a new position: %s", type(exc).__name__)
-        return fresh(self.data.get(did))
+        return _fresh_fix(self.data.get(did), previous, earliest)
+
+    async def _async_read_fix(self, did: str, previous: YQTWatchState | None, earliest: datetime) -> bool:
+        """Serialize position reads with polls and publish only a newer, valid fix."""
+        generation = self._location_generation.get(did)
+        async with asyncio.timeout(LOCATION_CHECK_TIMEOUT), self._position_lock:
+            state = self.data.get(did)
+            if state is None or generation != self._location_generation.get(did):
+                return False
+            if _fresh_fix(state, previous, earliest):
+                return True
+            response = await self.client.async_find_last_position(state.watch)
+            # Publishing an older read could suppress the new command's fallback
+            # even if the acknowledgement hasn't arrived yet.
+            if generation != self._location_generation.get(did):
+                return False
+            updated = build_watch_state(state.watch, response, state)
+            if not _fresh_fix(updated, previous, earliest):
+                return False
+            # A targeted read must not reset the poll interval for other watches.
+            self.data = {**self.data, did: updated}
+            self.async_update_listeners()
+            return True
+
+    async def async_location_notification(self, did: str) -> None:
+        """Treat a push as a hint and keep the fallback until HTTP confirms a fix."""
+        previous = self.data.get(did)
+        if previous is None:
+            return
+        now = monotonic()
+        if did in self._last_notification and now - self._last_notification[did] < 3:
+            return
+        self._last_notification[did] = now
+        earliest = datetime.now(UTC).replace(microsecond=0) - LOCATION_CLOCK_SKEW
+        try:
+            if not await self._async_read_fix(did, previous, earliest):
+                return
+        except (TimeoutError, YQTError) as exc:
+            _LOGGER.debug("Could not refresh a notified position: %s", type(exc).__name__)
+            return
+        self._cancel_refresh(did)
+
+    @callback
+    def _cancel_refresh(self, did: str) -> None:
+        if (cancel := self._delayed_refreshes.pop(did, None)) is not None:
+            cancel()
 
     @callback
     def async_cancel_delayed_refresh(self) -> None:
@@ -159,25 +201,18 @@ class YQTDataUpdateCoordinator(DataUpdateCoordinator[dict[str, YQTWatchState]]):
         for task in self._location_requests.values():
             task.cancel()
         self._location_requests.clear()
-        if self._delayed_refresh_unsub is not None:
-            self._delayed_refresh_unsub()
-            self._delayed_refresh_unsub = None
+        for cancel in self._delayed_refreshes.values():
+            cancel()
+        self._delayed_refreshes.clear()
 
     @callback
-    def _async_schedule_delayed_refresh(self) -> None:
-        if self._delayed_refresh_unsub is not None:
-            return
+    def _async_schedule_delayed_refresh(self, did: str) -> None:
+        @callback
+        def refresh(_now: datetime) -> None:
+            self._delayed_refreshes.pop(did, None)
+            self.hass.async_create_task(self.async_request_refresh())
 
-        self._delayed_refresh_unsub = async_call_later(
-            self.hass,
-            REQUEST_LOCATION_REFRESH_DELAY,
-            self._async_handle_delayed_refresh,
-        )
-
-    @callback
-    def _async_handle_delayed_refresh(self, _now) -> None:
-        self._delayed_refresh_unsub = None
-        self.hass.async_create_task(self.async_request_refresh())
+        self._delayed_refreshes[did] = async_call_later(self.hass, REQUEST_LOCATION_REFRESH_DELAY, refresh)
 
 
 class YQTDndSettingsCoordinator(DataUpdateCoordinator[dict[str, list[DndPeriod] | None]]):

@@ -46,9 +46,9 @@ The APK also contains Shenzhen fallback values:
 - `mqtts://sz.myaqsh.com:8883`
 - `https://sz.myaqsh.com:18000`
 
-The client currently uses only the primary API. The bind service is used for
-[MQTT receiver registration](#mqtt-notifications). The collection and extra
-endpoints have not been validated.
+Home Assistant uses the primary API for signed HTTP requests, including
+[MQTT receiver registration](#mqtt-notifications), and the regional MQTT
+broker for notifications. The collection and extra endpoints remain unverified.
 
 ### TLS client identity
 
@@ -279,8 +279,10 @@ usual `status=1` response shape.
 | Switch video camera | `test?dev_id=<did>&com=D197` | APK |
 | Time sync | `test?dev_id=<did>&com=D280&param1=<tz_value>&param2=<urlencoded time>` | APK |
 
-Fresh location is asynchronous: the app sends `D3`, then polls
-`v2_findLastPosition`. An acknowledgement does not establish a new location fix.
+Fresh location is asynchronous. With [MQTT notifications](#mqtt-notifications)
+enabled, append `&locate_push=1` to the `D3` command and add `loginname` as
+a separate signed field. Acknowledgement confirms command acceptance.
+Read `v2_findLastPosition` to check for a new fix.
 
 For time sync, `param1` is an app-computed offset-like value that accounts for
 DST, not a raw IANA timezone name. `param2` uses `yyyy-MM-dd HH:mm:ss` before
@@ -343,34 +345,34 @@ stopping after 60 seconds. Nearby-photo requests can return status `3`, “empty
 
 ## MQTT notifications
 
-YQT SMART `1.1.5` uses `mqtts://<region>.myaqsh.com:8883` for app
+YQT SMART `1.1.8` uses `mqtts://<region>.myaqsh.com:8883` for app
 notifications. Europe accepts MQTT 3.1.1 over verified TLS without a client
-certificate or MQTT username/password. Connection, private-topic subscription
-at QoS 0, and push registration have been verified; event delivery and payload
-decryption still need a controlled watch-event test.
+certificate or MQTT username/password. Home Assistant uses a clean session
+and subscribes to `push/<token>` at QoS 0.
 
 ### Receiver registration
 
-`POST https://<region>.myaqsh.com:11003/push/msg/bindUser` uses mTLS and the
-YQT AES envelope. Its inner form values are percent-encoded, with no request
-signature. Fields are:
+Home Assistant derives a stable 16-character receiver ID from the first
+16 hex digits of SHA-256 of the config entry ID. Its client ID is `394`
+followed by the receiver ID. The token is the lowercase MD5 hex digest of
+`receiver_id + "aaagg11145" + loginname` encoded as UTF-8. Using a dedicated
+identity keeps the phone's registration separate.
+
+After the broker accepts the subscription, send a signed, encrypted
+`POST https://<region>.myaqsh.com:11001/S10APP/bindUser` with the common
+signed fields and these values.
 
 ```text
 userId=<loginname>, userNick=<loginname>, appId=aaagg11145, pushType=mqtt,
-platform=1, softToken=<token>, deviceToken=<token>, imei=<phone identifier>,
-push_open=1
+platform=1, softToken=<token>, deviceToken=<token>, imei=<receiver ID>,
+push_open=1, language=<language>, version=1.0.5
 ```
 
-The private topic is `push/<token>`. The APK derives the token as lowercase
-MD5 of the concatenated phone MAC, IMEI (or Android ID), CPU serial, app ID,
-and login name. The registration maps this phone-specific token to the account.
-`old_imei` is optional and refers to a previous phone identifier; a separate
-receiver must not reuse the phone app's identifiers. The endpoint acknowledges
-registration and `push_open=0` with `ok`; deletion of a registration is unverified.
-
-The APK uses a clean MQTT session. Its client ID is `394` followed by a
-substitution-encoded Android ID, truncated to 22 characters. A standalone
-receiver can use a separate random Android ID and subscribe to its private topic.
+The server returns `status=1` for both registration and disabling the receiver
+with `push_open=0`. Home Assistant omits `old_imei`, registers again after
+reconnecting and attempts to disable its receiver on unload. If `bindUser`
+returns `607`, the integration renews the session or uses one already renewed
+by another request, then signs and retries the registration or disable request once.
 
 ### Payload and location limits
 
@@ -379,11 +381,17 @@ hex-decodes and RC4-decrypts the inner string using the app ID as the key.
 The resulting JSON contains `messageList`; each message's `body` is another
 JSON string containing an event `type` and usually a `did`.
 
-Static handlers include chat (`2`), administrator requests/approvals (`11`/`12`),
-and remote-photo notifications (`36`). The inspected notification model has
-no position coordinates, and the map separately calls `v2_findLastPosition`.
-No location-update event has been established. MQTT may support event-triggered
-refreshes, but it is not yet a verified replacement for position polling.
+Type `94` names a watch by `did` and carries no coordinates. Home Assistant
+reads `v2_findLastPosition` for that watch. The five-minute poll continues
+even while connected. The integration ignores chat (`2`), administrator
+requests/approvals (`11`/`12`) and remote-photo notifications (`36`).
+
+In a live G36F test in Europe, type `94` arrived 6.45 seconds after pressing
+**Request location**. The tracker updated at 6.73 seconds and the fresh fix
+cancelled the 20-second fallback. In a second test with notifications dropped
+locally, the fallback delivered a fresh fix at 21.51 seconds. A notification
+also arrived on reconnection before the second command. Its origin is unknown,
+so receipt alone cannot confirm a specific request.
 
 ## Implementation status
 
@@ -405,10 +413,8 @@ See [README.md](README.md) for Home Assistant features and installation.
 - Revalidate all legacy-live feature endpoints on the current encrypted
   transport.
 - Determine whether multipart operations use a separate encryption rule.
-- Verify MQTT event delivery, payload decryption, and whether any event signals
-  a new position before reducing polling.
-- Confirm the collection and extra regional endpoints; the bind endpoint used
-  for MQTT registration is described above.
+- Verify whether autonomous position updates also trigger type `94`.
+- Confirm the collection and extra regional endpoints.
 - Track server-provided `SignFlag` behavior if `KHDIW` stops working.
 - Replace the bundled client identity if the vendor rotates it or before it
   expires on 2029-05-18.

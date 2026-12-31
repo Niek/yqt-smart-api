@@ -215,8 +215,10 @@ request. The HTTP read returned a fresh fix at 7.1 seconds. A second read
 at 20 seconds returned the same fix. Delivery for autonomous watch updates
 remains unverified.
 
-Home Assistant uses HTTP polling every five minutes and refreshes 20 seconds
-after an acknowledged request. It does not subscribe to MQTT.
+Home Assistant [subscribes to YQT notifications](REVERSE_ENGINEERING.md#mqtt-notifications)
+and keeps HTTP polling every five minutes. After an acknowledged request,
+the 20-second refresh remains scheduled until a new fix is confirmed.
+SeTracker2 uses HTTP polling alone.
 
 ### Chat and watch capabilities
 

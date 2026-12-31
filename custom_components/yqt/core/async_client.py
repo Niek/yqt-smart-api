@@ -107,6 +107,7 @@ class YQTApiClient:
         self._watches: dict[str, YQTWatch] = {}
         self._session_lock = asyncio.Lock()
         self._force_new_password = False
+        self.location_push_enabled = False
 
     @property
     def watches(self) -> dict[str, YQTWatch]:
@@ -151,11 +152,40 @@ class YQTApiClient:
                 states[did] = build_watch_state(self._watches[did], response, previous.get(did))
         return states
 
+    async def async_bind_receiver(self, receiver_id: str, token: str, *, enabled: bool) -> None:
+        """Register this installation independently of the phone's receiver."""
+        params = {
+            "userId": self.loginname,
+            "userNick": self.loginname,
+            "appId": DEFAULT_APP_ID,
+            "pushType": "mqtt",
+            "platform": 1,
+            "softToken": token,
+            "deviceToken": token,
+            "imei": receiver_id,
+            "push_open": int(enabled),
+            "language": self.language,
+            "version": DEFAULT_CLIENT_VERSION,
+        }
+
+        async def send() -> dict[str, Any]:
+            return await self._request_json("POST", "/S10APP/bindUser", data=self._signed_params(params))
+
+        sid = self.session_id
+        response = await send()
+        if is_login_timeout_response(response):
+            await self._async_renew_session(sid)
+            response = await send()
+        self._ensure_status(response, {1})
+
     async def async_request_location(self, did: str) -> dict[str, Any]:
         async def send(watch: YQTWatch) -> dict[str, Any]:
             if not watch.model:
                 raise YQTError(f"device model is required for {did}")
-            return await self._async_send_order(f"test?dev_id={watch.did}&com=D3&dev_model={watch.model}")
+            return await self._async_send_order(
+                f"test?dev_id={watch.did}&com=D3&dev_model={watch.model}",
+                locate_push=self.location_push_enabled and self._setracker2 is None,
+            )
 
         watch = await self._async_ensure_watch(did)
         response = await self._async_watch_request(watch, send)
@@ -285,13 +315,15 @@ class YQTApiClient:
         sid = self.session_id
         response = await send(watch)
         if is_login_timeout_response(response):
-            # Other watches and settings share this session. Only renew the
-            # rejected session if another request hasn't already replaced it.
-            async with self._session_lock:
-                if self.session_id == sid:
-                    await self._async_reauthenticate()
+            await self._async_renew_session(sid)
             response = await send(await self._async_ensure_watch(watch.did))
         return response
+
+    async def _async_renew_session(self, rejected_sid: str | None) -> None:
+        """Only renew a rejected session if another request hasn't replaced it."""
+        async with self._session_lock:
+            if self.session_id == rejected_sid:
+                await self._async_reauthenticate()
 
     async def _async_ensure_watch(self, did: str) -> YQTWatch:
         async with self._session_lock:
@@ -321,14 +353,12 @@ class YQTApiClient:
             cached = {did: self._watches[did] for did in devices if did in self._watches}
             self._watches = self._merge_watches(devices, cached)
 
-    async def _async_send_order(self, sendurl: str) -> dict[str, Any]:
-        payload = self._signed_params(
-            {
-                "sid": self.session_id,
-                "language": self.language,
-                "sendurl": sendurl,
-            }
-        )
+    async def _async_send_order(self, sendurl: str, *, locate_push: bool = False) -> dict[str, Any]:
+        params = {"sid": self.session_id, "language": self.language, "sendurl": sendurl}
+        if locate_push:
+            params["sendurl"] = f"{sendurl}&locate_push=1"
+            params["loginname"] = self.loginname
+        payload = self._signed_params(params)
         return await self._request_json("POST", self._session_path(SEND_ORDER_PATH), data=payload)
 
     async def _async_find_last_position_once(self, watch: YQTWatch) -> dict[str, Any]:

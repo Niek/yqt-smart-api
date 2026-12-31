@@ -10,6 +10,7 @@ from .const import (
     CONF_PROTOCOL,
     DEFAULT_PROTOCOL,
     DOMAIN,
+    PROTOCOL_YQT,
     SERVICE_SET_DND_SCHEDULE,
 )
 
@@ -74,6 +75,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if entry.data.get(CONF_PROTOCOL, DEFAULT_PROTOCOL) == PROTOCOL_YQT:
+        from .push import async_listen
+
+        entry.async_create_background_task(hass, async_listen(coordinator, entry.entry_id), "YQT location notifications")
     return True
 
 

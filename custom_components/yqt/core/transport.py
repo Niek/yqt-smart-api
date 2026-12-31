@@ -87,14 +87,11 @@ def encrypt_request(
 
 def decrypt_response(payload: dict[str, Any]) -> dict[str, Any]:
     encrypted = payload.get("encryptData")
-    index = payload.get("encryptIndex")
     if not isinstance(encrypted, str) or not encrypted:
         return payload
 
     try:
-        selected_index = int(index)
-        decrypted = _decrypt(bytes.fromhex(encrypted), selected_index)
-        result = json.loads(decrypted)
+        result = json.loads(decrypt_envelope(payload))
     except (KeyError, TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise YQTError("server returned an invalid encrypted response") from exc
 
@@ -110,8 +107,10 @@ def aes_encrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
     return encryptor.update(padded) + encryptor.finalize()
 
 
-def _decrypt(data: bytes, index: int) -> bytes:
-    key, iv = _cipher(index)
+def decrypt_envelope(payload: dict[str, Any]) -> bytes:
+    """Unwrap the common HTTP and MQTT envelope before protocol-specific decoding."""
+    data = bytes.fromhex(payload["encryptData"])
+    key, iv = _cipher(int(payload["encryptIndex"]))
     decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
     padded = decryptor.update(data) + decryptor.finalize()
     unpadder = PKCS7(algorithms.AES.block_size).unpadder()

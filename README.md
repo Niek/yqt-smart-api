@@ -73,6 +73,13 @@ Each watch becomes a device with:
 - a Do Not Disturb schedule sensor for supported watches (`DC == 2`), with
   enabled periods and weekday names in its attributes; this is not the current DND state
 
+With the YQT protocol, Home Assistant connects directly to the regional YQT
+MQTT server over TLS on port 8883. No local MQTT broker is needed. A location
+notification triggers a position check for that watch. If **Request location**
+is acknowledged and no fresh fix arrives, Home Assistant checks again after
+20 seconds. Each watch has its own timer. Both YQT and SeTracker2 keep
+polling every five minutes.
+
 If **Request location** loses the server reply, the integration checks for
 a newer fix at 20, 35 and 50 seconds without sending the command again.
 Overlapping presses for the same watch share the pending request. If the
