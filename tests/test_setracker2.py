@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from custom_components.yqt.core.protocol import REGIONS, YQTError, YQTResponseError
 from custom_components.yqt.core.sync_client import YQTClient
-from custom_components.yqt.core.transport import decrypt_response
+from custom_components.yqt.core.transport import aes_encrypt, decrypt_response
 from yqt_client import SeTracker2Client, _build_parser
 
 
@@ -32,7 +32,7 @@ class SeTracker2TestCase(unittest.TestCase):
         self.assertNotEqual(self.client._sign(params | {"app_flag": "394"}), signature)
         self.assertEqual(self.client._password_params("alice@example.test", "ExamplePassword!")["newpassword"],
                          "FC3D66F7764F1A9C435F8374D99D32AF27F63AF525F1300A33B29E6D51776EA860")
-        self.assertEqual(self.client._aes_encrypt(
+        self.assertEqual(aes_encrypt(
             b'{"synthetic":"alice@example.test","app_flag":"70"}',
             self.client.ENVELOPE_KEY, self.client.ENVELOPE_IV,
         ).hex(), "25c7de4cd8e956051147ad52305880f65258b7e7f6af666add22749f0b80cd5a5"
@@ -40,8 +40,7 @@ class SeTracker2TestCase(unittest.TestCase):
 
     def response(self, payload, *, encrypted=True):
         if encrypted:
-            ciphertext = self.client._aes_encrypt(json.dumps(payload).encode(),
-                                                  self.client.ENVELOPE_KEY, self.client.ENVELOPE_IV)
+            ciphertext = aes_encrypt(json.dumps(payload).encode(), self.client.ENVELOPE_KEY, self.client.ENVELOPE_IV)
             payload = {"encryptIndex": 22, "encryptData": ciphertext.hex()}
         response = MagicMock()
         response.read.return_value = json.dumps(payload).encode()
@@ -112,7 +111,7 @@ class SeTracker2TestCase(unittest.TestCase):
         encrypted, index = client._encrypt_request({"loginname": "alice@example.test"}, form_encoded=True)
         self.assertIn(index, range(1, 6))
         self.assertEqual(decrypt_response(encrypted)["loginname"], "alice%40example.test")
-        self.assertEqual(set(client._password_params("alice@example.test", "password")), {"password"})
+        self.assertEqual(set(client._password_params("alice@example.test", "password")), {"password", "newpassword"})
 
     def test_cli_selects_setracker_and_rejects_multipart_before_login(self):
         import yqt_client

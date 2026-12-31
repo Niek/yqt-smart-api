@@ -4,18 +4,14 @@ import hashlib
 import hmac
 import json
 import time
-
-from functools import reduce
-from operator import xor
 from typing import Any
 from urllib.parse import quote
 
-from cryptography.hazmat.primitives.ciphers import (
-    Cipher, algorithms, modes
-)
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.padding import PKCS7
 
-from .protocol import YQTError, hash_password
+from .protocol import YQTError
+from .transport import aes_encrypt, password_params
 
 
 class SeTracker2Transport:
@@ -29,26 +25,11 @@ class SeTracker2Transport:
 
     ENVELOPE_IV = bytes.fromhex("0dd9444f8132b092373afd8c74629fed")
 
-    CREDENTIAL_KEY = bytes.fromhex("87fe6ba20a09adc5ef5183ac26cf509b")
-
-    CREDENTIAL_IV = bytes.fromhex("125648f3f4f79c928d6fd7145ca6100a")
-
-    @staticmethod
-    def _aes_encrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
-        padder = PKCS7(128).padder()
-        padded = padder.update(data) + padder.finalize()
-        encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
-        return encryptor.update(padded) + encryptor.finalize()
-
     def _password_params(self, loginname: str, password: str) -> dict[str, str]:
         # Non-ASCII JNI Modified UTF-8 credentials have not been validated.
         if not loginname.isascii() or not password.isascii() or "\0" in loginname + password:
             raise YQTError("SeTracker2 login supports ASCII account names and passwords without NUL only")
-        combined = self._aes_encrypt(loginname.encode(), self.CREDENTIAL_KEY, self.CREDENTIAL_IV)
-        combined += hashlib.md5(password.encode()).digest()
-        return {"password": hash_password(password)} | {
-            "newpassword": hashlib.sha256(combined).hexdigest().upper() + f"{reduce(xor, combined):02X}",
-        }
+        return password_params(loginname, password)
 
     @classmethod
     def _sign(cls, params: dict[str, str]) -> str:
@@ -74,7 +55,7 @@ class SeTracker2Transport:
     def _encrypt_request(self, params: dict[str, str], *, form_encoded: bool) -> tuple[dict[str, Any], int]:
         # Both GET and POST preserve raw inner values; only signing URL-encodes them.
         signed = self._signed_params(params)
-        ciphertext = self._aes_encrypt(
+        ciphertext = aes_encrypt(
             json.dumps(signed, ensure_ascii=False, separators=(",", ":")).encode(),
             self.ENVELOPE_KEY, self.ENVELOPE_IV,
         )

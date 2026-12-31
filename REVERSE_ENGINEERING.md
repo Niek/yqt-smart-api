@@ -1,21 +1,22 @@
 # YQT SMART protocol reference
 
-Based on YQT SMART `1.1.5` (version code 16), package
+Based on YQT SMART `1.1.5` (version code 16), with login and session
+handling verified against `1.1.8` (version code 19), package
 `com.tgelec.yqtsmart`. The separate [SeTracker2 protocol](SETRACKER2_PROTOCOL.md)
 uses different signing and encryption parameters.
 
 ## Validation scope
 
-Synthetic login requests verified mTLS, request encryption, and credential-error
-response decryption on the primary API. Successful account login and the
-feature checks labeled **Legacy-live** used the older HTTPS `:8093` transport,
+Live tests verified YQT Smart 1.1.8 login and session-bound position reads on
+the Europe API with mTLS and encrypted requests. Synthetic login requests
+verified credential-error response decryption. The feature checks labeled
+**Legacy-live** used the older HTTPS `:8093` transport,
 without the encrypted envelope; those checks do not establish current endpoint
 behavior.
 
 Endpoint evidence labels:
 
-- **Current-live:** verified with mTLS and the encrypted envelope; login checks
-  used a synthetic account.
+- **Current-live:** verified with mTLS and the encrypted envelope.
 - **Legacy-live:** verified on the older transport.
 - **APK:** found in the app; not necessarily tested live.
 - **Implemented:** available in the Python client; not proof of live behavior.
@@ -70,14 +71,10 @@ The vendor may replace or revoke this identity before its stated expiry.
 
 ### Password hashing
 
-The raw account password is not sent. The app computes:
-
-```text
-password_wire = SHA256_hex(MD5_hex(password))
-```
-
-Both hashes use lowercase hexadecimal output; the outer hash takes the ASCII
-hex digest, not raw MD5 bytes.
+The YQT clients send both `password` and `newpassword`. Before login they
+read `forceNewPasswordAlgo` from `GET /app/public/S10APP/v2_getNoticeInfo`.
+If the notice is unavailable, the client retains its last known setting
+in memory. See [credential calculations and field selection](SETRACKER2_PROTOCOL.md#login-and-sessions).
 
 ### Inner request and signature
 
@@ -148,11 +145,11 @@ body over mTLS; its behavior on the current API is unverified.
 
 ### Login defaults
 
-APK `1.1.5` uses:
+YQT Smart 1.1.8 uses the following login defaults.
 
 - `appid=aaagg11145`
 - `flag=394`
-- `version=1.0.2`
+- `version=1.0.5`
 - `isIPHONE=1`
 - `language=enUS` for English
 - `sign_flag=KHDIW` initially
@@ -165,7 +162,12 @@ protocol/client version, not the APK package version.
 - Login returns `sid`, which the app stores as `session_id`.
 - Most device-specific APIs use `/app/{sid}/...`.
 - Public login and device-discovery endpoints use `/app/public/...`.
-- The app also persists response cookies.
+- Home Assistant keeps the YQT session ID and cookies in memory per config
+  entry. Regular polls refresh device metadata and positions without another
+  login. An explicit session expiry triggers one login and one retry.
+- The Europe API can return `607` on the first position read after a successful
+  login. In live testing, one reauthentication recovered the session and the
+  next five-minute poll succeeded without another login.
 - `v2_findLastPosition`, `v2_findDeviceSwitch`, and `v2_findAlarmInfo` required
   both `did` and `did_id` during live testing.
 
@@ -180,7 +182,7 @@ common fields such as `language`, `timestamppp`, `sign_flag`, `app_flag`, and
 
 | Operation | Method and path | Endpoint-specific inner parameters | Evidence |
 | --- | --- | --- | --- |
-| Login | `POST /app/public/S10APP/v2_new_userLogin2` | `appid`, hashed `password`, `loginname`, `flag`, `version`, `isIPHONE` | Current-live |
+| Login | `POST /app/public/S10APP/v2_new_userLogin2` | `appid`, `password`, `newpassword`, `loginname`, `flag`, `version`, `isIPHONE` | Current-live |
 | Find user devices | `GET /app/public/S10APP/v2_new_findUserDeviceInfo` | `user_id`, `loginname`, `type` | APK, implemented |
 | Device-list metadata | `GET /app/public/S10APP/v2_findDeviceListByUserId` | `user_id`, `loginname` | APK, implemented |
 | Find one device | `GET /app/{sid}/S10APP/v2_new_findUserDeviceByDid` | `did`, `did_id` | APK, legacy-live |

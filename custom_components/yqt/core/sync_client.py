@@ -7,19 +7,20 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from .protocol import (
     DEFAULT_APP_ID,
     DEFAULT_CLIENT_FLAG,
     DEFAULT_CLIENT_VERSION,
-    DEVICE_OFFLINE_MESSAGE,
-    DEVICE_OFFLINE_STATUS,
     DEFAULT_IS_IPHONE,
     DEFAULT_LANGUAGE,
     DEFAULT_SIGN_FLAG,
+    DEVICE_OFFLINE_MESSAGE,
+    DEVICE_OFFLINE_STATUS,
+    NOTICE_PATH,
     REGIONS,
     SUCCESS_STATUSES,
     DndPeriod,
@@ -29,7 +30,8 @@ from .protocol import (
     build_watch_index,
     compute_sign,
     dnd_schedule_fields,
-    hash_password,
+    force_new_password,
+    notice_params,
     photo_wall_filename,
     split_dids,
     supports_dnd_schedule,
@@ -40,6 +42,7 @@ from .transport import (
     create_ssl_context,
     decrypt_response,
     encrypt_request,
+    password_params,
 )
 
 
@@ -68,6 +71,7 @@ class YQTClient:
         self.client_version = client_version
         self.is_iphone = is_iphone
         self.session_id = session_id
+        self._force_new_password = False
         self.loginname: str | None = None
         self.user_id: int | None = None
         self._device_index: dict[str, dict[str, Any]] = {}
@@ -79,6 +83,14 @@ class YQTClient:
         )
 
     def login(self, loginname: str, password: str) -> dict[str, Any]:
+        if self.client_flag == DEFAULT_CLIENT_FLAG:
+            params = notice_params(self.language, self.app_id, self.client_flag, self.client_version)
+            try:
+                notice = self._request_json("GET", NOTICE_PATH, self._signed_params(params))
+            except (OSError, YQTError):
+                pass  # The optional notice service must not prevent login.
+            else:
+                self._force_new_password = force_new_password(notice, self._force_new_password)
         payload = self._signed_params(
             {
                 "language": self.language,
@@ -541,7 +553,7 @@ class YQTClient:
         return f"/app/{session}{suffix}"
 
     def _password_params(self, loginname: str, password: str) -> dict[str, str]:
-        return {"password": hash_password(password)}
+        return password_params(loginname, password, force_new=self._force_new_password)
 
     def _encrypt_request(self, params: dict[str, str], *, form_encoded: bool) -> tuple[dict[str, Any], int]:
         return encrypt_request(params, form_encoded=form_encoded)

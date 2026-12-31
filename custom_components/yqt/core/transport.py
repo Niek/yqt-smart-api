@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import ssl
+from functools import reduce
+from operator import xor
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -10,12 +13,19 @@ from urllib.parse import quote_plus
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.padding import PKCS7
 
-from .protocol import DEFAULT_CLIENT_FLAG, YQTError, compute_sign
-
+from .protocol import (
+    DEFAULT_CLIENT_FLAG,
+    YQTError,
+    compute_sign,
+    credential_bytes,
+    hash_password,
+)
 
 CLIENT_CERTIFICATE = Path(__file__).with_name("client.pem")
 CLIENT_CERTIFICATE_PASSWORD = "yqt-smart-api"
 ENCRYPT_INDEX_HEADER = "X-Encrypt-Index"
+_CREDENTIAL_KEY = bytes.fromhex("87fe6ba20a09adc5ef5183ac26cf509b")
+_CREDENTIAL_IV = bytes.fromhex("125648f3f4f79c928d6fd7145ca6100a")
 
 _CIPHERS = {
     1: (b"c04680dcfacba69d", b"c6e134f528459fe0"),
@@ -33,6 +43,14 @@ def create_ssl_context() -> ssl.SSLContext:
         password=CLIENT_CERTIFICATE_PASSWORD,
     )
     return context
+
+
+def password_params(loginname: str, password: str, *, force_new: bool = False) -> dict[str, str]:
+    """YQT and SeTracker2 share credential processing, independent of request signing."""
+    combined = aes_encrypt(credential_bytes(loginname), _CREDENTIAL_KEY, _CREDENTIAL_IV)
+    combined += hashlib.md5(credential_bytes(password)).digest()
+    new = hashlib.sha256(combined).hexdigest().upper() + f"{reduce(xor, combined):02X}"
+    return {"password": new if force_new else hash_password(password), "newpassword": new}
 
 
 def encrypt_request(
@@ -57,9 +75,9 @@ def encrypt_request(
         }
 
     selected_index = index if index is not None else secrets.randbelow(len(_CIPHERS)) + 1
-    encrypted = _encrypt(
+    encrypted = aes_encrypt(
         json.dumps(signed, ensure_ascii=False, separators=(",", ":")).encode(),
-        selected_index,
+        *_cipher(selected_index),
     )
     return {
         "encryptIndex": selected_index,
@@ -85,8 +103,7 @@ def decrypt_response(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _encrypt(data: bytes, index: int) -> bytes:
-    key, iv = _cipher(index)
+def aes_encrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
     padder = PKCS7(algorithms.AES.block_size).padder()
     padded = padder.update(data) + padder.finalize()
     encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()

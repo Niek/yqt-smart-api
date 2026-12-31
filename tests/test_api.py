@@ -71,7 +71,7 @@ class ApiHelpersTestCase(unittest.TestCase):
             "password": "wire-password",
             "sign_flag": "KHDIW",
             "timestamppp": "1776250000000",
-            "version": DEFAULT_CLIENT_VERSION,
+            "version": "1.0.2",  # Fixed input for this signature vector.
         }
         self.assertEqual(
             compute_sign(params),
@@ -539,8 +539,10 @@ class AsyncClientTransportTestCase(unittest.IsolatedAsyncioTestCase):
                 response = MagicMock(status=200)
                 response.text = AsyncMock(return_value='{"status":1,"sid":"test-session"}')
                 failures = [aiohttp.ConnectionTimeoutError("connect timed out") for _ in range(3)]
+                notice = MagicMock(status=200)
+                notice.text = AsyncMock(return_value='{"status":2,"forceNewPasswordAlgo":"0"}')
                 session.request.return_value.__aenter__.side_effect = [
-                    *failures[:2], response if connects else failures[2],
+                    notice, *failures[:2], response if connects else failures[2],
                 ]
                 client = YQTApiClient(session, region="russ", loginname="demo@example.com", password="test")
 
@@ -552,21 +554,22 @@ class AsyncClientTransportTestCase(unittest.IsolatedAsyncioTestCase):
                         await client.async_login()
                     self.assertIs(error.exception.__cause__, failures[2])
 
-                self.assertEqual(session.request.call_count, 3)
-                self.assertEqual(session.request.call_args_list, [session.request.call_args] * 3)
+                self.assertEqual(session.request.call_count, 4)
+                self.assertEqual(session.request.call_args_list[1:], [session.request.call_args] * 3)
                 self.assertEqual(session.request.call_args.kwargs["timeout"].sock_connect, 5)
 
     async def test_login_does_not_retry_response_timeout(self) -> None:
         session = MagicMock()
         response = session.request.return_value.__aenter__.return_value
-        response.text = AsyncMock(side_effect=aiohttp.SocketTimeoutError("read timed out"))
+        response.status = 200
+        response.text = AsyncMock(side_effect=['{"status":2}', aiohttp.SocketTimeoutError("read timed out")])
         client = YQTApiClient(session, region="russ", loginname="demo@example.com", password="test")
 
         with self.assertRaises(YQTConnectionError) as error:
             await client.async_login()
 
         self.assertIsInstance(error.exception.__cause__, aiohttp.SocketTimeoutError)
-        session.request.assert_called_once()
+        self.assertEqual([call.args[0] for call in session.request.call_args_list], ["GET", "POST"])
 
     def test_command_status_601_is_described_as_offline(self) -> None:
         for client in (YQTApiClient, YQTClient):
@@ -641,8 +644,7 @@ class AsyncDndScheduleClientTestCase(unittest.IsolatedAsyncioTestCase):
 
                 with (
                     self.subTest(method=method.__name__, replies=replies),
-                    patch.object(self.client, "async_login", side_effect=login) as initial_login,
-                    patch.object(self.client, "_async_reauthenticate", side_effect=login) as retry_login,
+                    patch.object(self.client, "async_login", side_effect=login) as authenticate,
                     patch.object(self.client, "_request_json", new=AsyncMock(side_effect=replies)) as request,
                 ):
                     success = replies[-1]["status"] == 1 or (not args and replies[-1]["status"] == 4)
@@ -659,8 +661,7 @@ class AsyncDndScheduleClientTestCase(unittest.IsolatedAsyncioTestCase):
                         else:
                             self.assertEqual(request.call_args.args[1], "/app/fresh/S10APP/v2_findSetInfo")
                     self.assertEqual(request.await_count, len(replies))
-                    self.assertEqual(retry_login.await_count, int(len(replies) == 2))
-                    self.assertEqual(initial_login.await_count, int(len(replies) == 1 and replies[0]["status"] == 1))
+                    self.assertEqual(authenticate.await_count, int(len(replies) == 2 or replies[0]["status"] == 1))
 
     async def test_capability_checked_before_send_and_after_retry(self):
         for initial in ("", "DC:1", "DC:2"):

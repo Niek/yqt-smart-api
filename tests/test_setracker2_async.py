@@ -10,6 +10,7 @@ import aiohttp
 from custom_components.yqt.core.async_client import YQTApiClient
 from custom_components.yqt.core.protocol import YQTAuthError
 from custom_components.yqt.core.setracker2 import SeTracker2Transport
+from custom_components.yqt.core.transport import aes_encrypt, decrypt_response
 
 
 class AsyncSeTracker2TestCase(unittest.IsolatedAsyncioTestCase):
@@ -46,7 +47,7 @@ class AsyncSeTracker2TestCase(unittest.IsolatedAsyncioTestCase):
         """Build a simulated encrypted server response."""
         transport = SeTracker2Transport()
 
-        ciphertext = transport._aes_encrypt(
+        ciphertext = aes_encrypt(
             json.dumps(
                 payload,
                 separators=(",", ":"),
@@ -252,22 +253,19 @@ class AsyncSeTracker2TestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(client.session_id)
 
-    async def test_yqt_login_remains_compatible(self):
+    async def test_yqt_login_uses_yqt_transport(self):
         client = self.make_client()
-
-        client._request_json = AsyncMock(
-            return_value={
-                "status": 1,
-                "sid": "test-session",
-                "data": [{"id": 123}],
-            }
-        )
-
+        self.mock_response(client, {"status": 1, "sid": "test-session"})
         await client.async_login()
-
-        payload = client._request_json.await_args.kwargs["data"]
-
-        self.assertNotIn("newpassword", payload)
+        notice, login = client.session.request.call_args_list
+        self.assertEqual(notice.args, ("GET", "https://europe.myaqsh.com:11001/app/public/S10APP/v2_getNoticeInfo"))
+        self.assertEqual(login.args, ("POST", "https://europe.myaqsh.com:11001/app/public/S10APP/v2_new_userLogin2"))
+        payload = decrypt_response(json.loads(login.kwargs["data"]))
+        self.assertEqual(payload["version"], "1.0.5")
+        self.assertEqual(payload["loginname"], "test%40example.com")
+        self.assertEqual(payload["app_flag"], "394")
+        self.assertEqual(len(payload["newpassword"]), 66)
+        self.assertNotEqual(payload["password"], payload["newpassword"])
         self.assertEqual(client.session_id, "test-session")
 
 

@@ -11,7 +11,8 @@ DEFAULT_REGION = "europe"
 DEFAULT_LANGUAGE = "enUS"
 DEFAULT_APP_ID = "aaagg11145"
 DEFAULT_CLIENT_FLAG = 394
-DEFAULT_CLIENT_VERSION = "1.0.2"
+DEFAULT_CLIENT_VERSION = "1.0.5"
+NOTICE_PATH = "/app/public/S10APP/v2_getNoticeInfo"
 DEFAULT_IS_IPHONE = 1
 DEFAULT_SIGN_FLAG = "KHDIW"
 SIGN_PREFIX = "SECRPRO"
@@ -269,8 +270,28 @@ def _sha256_hex(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def notice_params(
+    language: str, app_id: str = DEFAULT_APP_ID, flag: int = DEFAULT_CLIENT_FLAG, version: str = DEFAULT_CLIENT_VERSION,
+) -> dict[str, Any]:
+    return {"language": language, "flag": flag, "appId": app_id, "version": version}
+
+
+def force_new_password(notice: dict[str, Any], previous: bool) -> bool:
+    # Even status=2 (no notice) can carry the flag. Empty values leave it unchanged.
+    flag = notice.get("forceNewPasswordAlgo")
+    return previous if flag in (None, "") else str(flag) == "1"
+
+
+def credential_bytes(value: str) -> bytes:
+    """JNI modified UTF-8 encodes each UTF-16 code unit separately."""
+    if not value.isascii():
+        raw = value.encode("utf-16-be", "surrogatepass")
+        value = "".join(chr(int.from_bytes(raw[i:i + 2], "big")) for i in range(0, len(raw), 2))
+    return value.encode("utf-8", "surrogatepass").replace(b"\0", b"\xc0\x80")
+
+
 def hash_password(password: str) -> str:
-    return _sha256_hex(_md5_hex(password))
+    return _sha256_hex(hashlib.md5(credential_bytes(password)).hexdigest())
 
 
 def compute_sign(params: dict[str, Any]) -> str:
@@ -490,7 +511,10 @@ def extract_address(row: dict[str, Any]) -> str | None:
 
 def is_login_timeout_response(payload: dict[str, Any]) -> bool:
     status = coerce_int(payload.get("status"))
-    if status == 607:
+    code = coerce_int(payload.get("code"))
+    if code == 200 or status in SUCCESS_STATUSES:
+        return False
+    if status == 607 or code == 607:
         return True
 
     message = str(payload.get("message", "")).lower()

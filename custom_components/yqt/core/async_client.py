@@ -20,6 +20,7 @@ from .protocol import (
     DEFAULT_SIGN_FLAG,
     DEVICE_OFFLINE_MESSAGE,
     DEVICE_OFFLINE_STATUS,
+    NOTICE_PATH,
     REGIONS,
     SUCCESS_STATUSES,
     DndPeriod,
@@ -34,8 +35,9 @@ from .protocol import (
     coerce_int,
     compute_sign,
     dnd_schedule_fields,
-    hash_password,
+    force_new_password,
     is_login_timeout_response,
+    notice_params,
     supports_dnd_schedule,
 )
 from .setracker2 import SeTracker2Transport
@@ -44,6 +46,7 @@ from .transport import (
     create_ssl_context,
     decrypt_response,
     encrypt_request,
+    password_params,
 )
 
 # YQT SMART 1.1.5 uses a five-second connection timeout for login.
@@ -102,6 +105,8 @@ class YQTApiClient:
         self.session_id: str | None = None
         self.user_id: int | None = None
         self._watches: dict[str, YQTWatch] = {}
+        self._session_lock = asyncio.Lock()
+        self._force_new_password = False
 
     @property
     def watches(self) -> dict[str, YQTWatch]:
@@ -111,65 +116,72 @@ class YQTApiClient:
         self,
         previous: dict[str, YQTWatchState] | None = None,
     ) -> dict[str, YQTWatchState]:
-        login_payload = await self.async_login()
-        watches = build_watch_index(login_payload, self.user_id)
-        if self.user_id is not None:
-            device_payload = await self.async_find_device_list_by_user_id()
-            device_watches = build_watch_index(device_payload, self.user_id)
-            if not watches:
-                watches = device_watches
-            elif device_watches:
-                watches = self._merge_watches(watches, device_watches)
+        async with self._session_lock:
+            if not self.session_id or self._setracker2:
+                await self._async_reauthenticate()
+            else:
+                try:
+                    await self._async_refresh_devices()
+                except YQTResponseError as exc:
+                    if not is_login_timeout_response(exc.payload):
+                        raise
+                    await self._async_reauthenticate()
+            if not self._watches:
+                self.session_id = None
+                raise YQTResponseError(None, "login succeeded but no watches were discovered", {})
 
-        if not watches:
-            raise YQTResponseError(None, "login succeeded but no watches were discovered", login_payload)
-
-        self._watches = watches
         previous = previous or {}
         states: dict[str, YQTWatchState] = {}
-        for did, watch in watches.items():
+        for did in self._watches:
+            # An earlier read can renew the session and replace the watch list.
+            if did not in self._watches:
+                continue
+            watch = self._watches[did]
             try:
                 response = await self.async_find_last_position(watch)
             except YQTAuthError:
                 raise
             except YQTResponseError as exc:
-                states[did] = build_watch_state(watch, exc.payload, previous.get(did))
+                if is_login_timeout_response(exc.payload):
+                    raise
+                response = exc.payload
             except YQTError as exc:
-                states[did] = build_watch_state(
-                    watch,
-                    {"status": -1, "message": str(exc), "data": []},
-                    previous.get(did),
-                )
-            else:
-                states[did] = build_watch_state(watch, response, previous.get(did))
+                response = {"status": -1, "message": str(exc), "data": []}
+            if did in self._watches:
+                states[did] = build_watch_state(self._watches[did], response, previous.get(did))
         return states
 
     async def async_request_location(self, did: str) -> dict[str, Any]:
-        watch = await self._async_ensure_watch(did, require_model=True)
-        response = await self._async_send_order(
-            f"test?dev_id={watch.did}&com=D3&dev_model={watch.model}",
-        )
-        if is_login_timeout_response(response):
-            await self._async_reauthenticate()
-            watch = await self._async_ensure_watch(did, require_model=True)
-            response = await self._async_send_order(
-                f"test?dev_id={watch.did}&com=D3&dev_model={watch.model}",
-            )
+        async def send(watch: YQTWatch) -> dict[str, Any]:
+            if not watch.model:
+                raise YQTError(f"device model is required for {did}")
+            return await self._async_send_order(f"test?dev_id={watch.did}&com=D3&dev_model={watch.model}")
+
+        watch = await self._async_ensure_watch(did)
+        response = await self._async_watch_request(watch, send)
         self._ensure_command_success(response)
         return response
 
     async def async_login(self) -> dict[str, Any]:
+        if self._setracker2:
+            credentials = self._setracker2._password_params(self.loginname, self.password)
+        else:
+            try:
+                async with asyncio.timeout(min(CONNECT_TIMEOUT, self.request_timeout)):
+                    notice = await self._request_json(
+                        "GET", NOTICE_PATH, params=self._signed_params(notice_params(self.language)),
+                    )
+            except (TimeoutError, YQTError):
+                pass  # Keep the last known mode if the optional notice service is unavailable.
+            else:
+                self._force_new_password = force_new_password(notice, self._force_new_password)
+            credentials = password_params(self.loginname, self.password, force_new=self._force_new_password)
+
         payload = self._signed_params(
             {
                 "language": self.language,
                 "appid": "aaagg10006" if self._setracker2 else DEFAULT_APP_ID,
-                **(
-                    self._setracker2._password_params(
-                        self.loginname, self.password
-                    )
-                    if self._setracker2
-                    else {"password": hash_password(self.password)}
-                ),
+                **credentials,
                 "loginname": self.loginname,
                 "flag": 70 if self._setracker2 else DEFAULT_CLIENT_FLAG,
                 "version": "3.3.5" if self._setracker2 else DEFAULT_CLIENT_VERSION,
@@ -186,6 +198,7 @@ class YQTApiClient:
             raise YQTResponseError(None, "login succeeded but no sid was returned", response)
 
         self.session_id = sid
+        self.user_id = None
         users = response.get("data")
         if isinstance(users, list) and users and isinstance(users[0], dict):
             user_id = users[0].get("id")
@@ -211,14 +224,7 @@ class YQTApiClient:
         return response
 
     async def async_find_last_position(self, watch: YQTWatch) -> dict[str, Any]:
-        if not watch.did_id:
-            raise YQTError(f"did_id is required for watch {watch.did}")
-
-        response = await self._async_find_last_position_once(watch)
-        if is_login_timeout_response(response):
-            await self._async_reauthenticate()
-            refreshed = self._watches.get(watch.did, watch)
-            response = await self._async_find_last_position_once(refreshed)
+        response = await self._async_watch_request(watch, self._async_find_last_position_once)
         self._ensure_status(response, SUCCESS_STATUSES | {2})
         response.setdefault("data", [])
         return response
@@ -239,7 +245,8 @@ class YQTApiClient:
                 ),
             )
 
-        response = await self._async_watch_request(did, send)
+        watch = await self._async_ensure_watch(did)
+        response = await self._async_watch_request(watch, send)
         self._ensure_status(response, SUCCESS_STATUSES)
         return response
 
@@ -264,42 +271,55 @@ class YQTApiClient:
                 ),
             )
 
-        response = await self._async_watch_request(did, send)
+        watch = await self._async_ensure_watch(did)
+        response = await self._async_watch_request(watch, send)
         self._ensure_status(response, {1})
         return response
 
     async def _async_watch_request(
         self,
-        did: str,
+        watch: YQTWatch,
         send: Callable[[YQTWatch], Awaitable[dict[str, Any]]],
     ) -> dict[str, Any]:
         """Send with current watch metadata, retrying an expired session once."""
-        response = await send(await self._async_ensure_watch(did))
+        sid = self.session_id
+        response = await send(watch)
         if is_login_timeout_response(response):
-            await self._async_reauthenticate()
-            response = await send(await self._async_ensure_watch(did))
+            # Other watches and settings share this session. Only renew the
+            # rejected session if another request hasn't already replaced it.
+            async with self._session_lock:
+                if self.session_id == sid:
+                    await self._async_reauthenticate()
+            response = await send(await self._async_ensure_watch(watch.did))
         return response
 
-    async def _async_ensure_watch(self, did: str, *, require_model: bool = False) -> YQTWatch:
-        if did not in self._watches or not self.session_id:
-            await self.async_login()
-        if did not in self._watches and self.user_id is not None:
-            device_payload = await self.async_find_device_list_by_user_id()
-            self._watches = self._merge_watches(self._watches, build_watch_index(device_payload, self.user_id))
+    async def _async_ensure_watch(self, did: str) -> YQTWatch:
+        async with self._session_lock:
+            if not self.session_id:
+                await self._async_reauthenticate()
+            elif did not in self._watches:
+                await self._async_refresh_devices()
 
         watch = self._watches.get(did)
         if watch is None:
             raise YQTError(f"unknown watch {did}")
-        if require_model and not watch.model:
-            raise YQTError(f"device model is required for {did}")
         return watch
 
     async def _async_reauthenticate(self) -> None:
         await self.async_login()
+        await self._async_refresh_devices(after_login=True)
+
+    async def _async_refresh_devices(self, *, after_login: bool = False) -> None:
         if self.user_id is None:
             return
         device_payload = await self.async_find_device_list_by_user_id()
-        self._watches = self._merge_watches(self._watches, build_watch_index(device_payload, self.user_id))
+        devices = build_watch_index(device_payload, self.user_id)
+        if after_login:
+            self._watches = self._merge_watches(self._watches, devices)
+        elif devices:
+            # Use current membership and capabilities, filling gaps from login metadata.
+            cached = {did: self._watches[did] for did in devices if did in self._watches}
+            self._watches = self._merge_watches(devices, cached)
 
     async def _async_send_order(self, sendurl: str) -> dict[str, Any]:
         payload = self._signed_params(
@@ -312,6 +332,8 @@ class YQTApiClient:
         return await self._request_json("POST", self._session_path(SEND_ORDER_PATH), data=payload)
 
     async def _async_find_last_position_once(self, watch: YQTWatch) -> dict[str, Any]:
+        if not watch.did_id:
+            raise YQTError(f"did_id is required for watch {watch.did}")
         payload = self._signed_params(
             {
                 "language": self.language,
