@@ -23,6 +23,7 @@ Confirmed working:
 - `K26` ([AliExpress](https://www.aliexpress.com/item/1005006163649792.html))
 - `GTQ68NO` ([montre-enfant.com](https://www.montre-enfant.com/produit/traceur-gps-enfant-4g-avec-bouton-d-appel-sos-modele-gtq68no))
 - Garett Kids `Vibe AI 4G` ([garett.com.pl](https://garett.com.pl/produkt/smartwatch-garett-kids-vibe-ai-4g-czarny/))
+- Blackview `Z30` ([Blackview](https://blackviewphones.com/en/product/blackview-z30-smartwatch-for-kids/))
 
 ## Home Assistant
 
