@@ -38,6 +38,7 @@ from .protocol import (
     force_new_password,
     is_login_timeout_response,
     notice_params,
+    photo_wall_filename,
     supports_dnd_schedule,
 )
 from .setracker2 import SeTracker2Transport
@@ -191,6 +192,81 @@ class YQTApiClient:
         response = await self._async_watch_request(watch, send)
         self._ensure_command_success(response)
         return response
+
+    async def async_take_photo(self, did: str) -> None:
+        """Ask the watch to take a picture with its default camera (D75)."""
+
+        async def send(watch: YQTWatch) -> dict[str, Any]:
+            return await self._async_send_order(f"test?dev_id={watch.did}&com=D75")
+
+        watch = await self._async_ensure_watch(did)
+        self._ensure_command_success(await self._async_watch_request(watch, send))
+
+    async def async_list_photos(self, did: str) -> list[dict[str, Any]]:
+        """Return Photo Wall rows (id, path, createtime), newest first."""
+
+        async def send(watch: YQTWatch) -> dict[str, Any]:
+            return await self._request_json(
+                "GET",
+                self._session_path("/S10APP/v2_findPictrueDoorInfo"),
+                params=self._signed_params({"language": self.language, "did": watch.did, "max_id": 0}),
+            )
+
+        watch = await self._async_ensure_watch(did)
+        response = await self._async_watch_request(watch, send)
+        self._ensure_status(response, SUCCESS_STATUSES | {2, 3})
+        rows = response.get("data")
+        photos = [
+            row for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict) and coerce_int(row.get("id")) is not None and row.get("path")
+        ]
+        return sorted(photos, key=lambda row: coerce_int(row["id"]), reverse=True)
+
+    async def async_download_photo(self, did: str, path: str) -> bytes:
+        """Download one Photo Wall picture."""
+        filename = photo_wall_filename(path)
+        if not filename:
+            raise YQTError("photo filename is required")
+
+        async def send(watch: YQTWatch) -> dict[str, Any]:
+            return await self._request_photo(
+                self._session_path("/S10APP/v2_downloadPictrueDoor"),
+                self._signed_params({"did": watch.did, "filename": filename}),
+            )
+
+        watch = await self._async_ensure_watch(did)
+        response = await self._async_watch_request(watch, send)
+        self._ensure_status(response, SUCCESS_STATUSES)
+        content = response.get("content")
+        if not isinstance(content, bytes):
+            raise YQTError("server returned no picture")
+        return content
+
+    async def _request_photo(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        """Return the picture under "content", or the decoded error payload."""
+        if self.ssl_context is None:
+            self.ssl_context = await asyncio.get_running_loop().run_in_executor(None, create_ssl_context)
+        encrypt = self._setracker2._encrypt_request if self._setracker2 is not None else encrypt_request
+        encrypted, index = encrypt(params, form_encoded=False)
+        try:
+            async with self.session.get(
+                urljoin(f"{self.region.base_url}/", path.lstrip("/")),
+                params={"encryptData": encrypted["encryptData"], "encryptIndex": encrypted["encryptIndex"]},
+                headers={"Accept": "image/jpeg", ENCRYPT_INDEX_HEADER: str(index)},
+                timeout=aiohttp.ClientTimeout(total=self.request_timeout),
+                ssl=self.ssl_context,
+            ) as response:
+                # Session-bound URLs contain the login SID, so never report them.
+                if response.status >= 400:
+                    raise YQTConnectionError(f"photo download failed: HTTP {response.status}")
+                raw = await response.read()
+        except (aiohttp.ClientError, TimeoutError, ConnectionResetError) as exc:
+            raise YQTConnectionError(f"photo download failed: {type(exc).__name__}") from None
+        if raw.startswith(b"\xff\xd8"):
+            return {"status": 1, "content": raw}
+        if raw.lstrip().startswith(b"{"):
+            return self._decode_response(raw.decode("utf-8", "replace"))
+        raise YQTError("server did not return a JPEG picture")
 
     async def async_login(self) -> dict[str, Any]:
         if self._setracker2:

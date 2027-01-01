@@ -283,7 +283,7 @@ usual `status=1` response shape.
 | Restart | `test?dev_id=<did>&com=D2&dev_model=<model>` | APK |
 | Factory reset | `test?dev_id=<did>&com=D160` | APK |
 | Shutdown | `test?dev_id=<did>&com=D17&dev_model=<model>` | APK |
-| Default-camera photo | `test?dev_id=<did>&com=D75` | APK |
+| Default-camera photo | `test?dev_id=<did>&com=D75` | Live (Blackview Z30), implemented |
 | Front-camera photo | `test?dev_id=<did>&com=D134` | APK |
 | Start video monitoring | `test?dev_id=<did>&com=D196&param1=<loginname>&param2=<...>&param3=<...>` | APK |
 | Switch video camera | `test?dev_id=<did>&com=D197` | APK |
@@ -333,6 +333,10 @@ Legacy-live results contained `id`, `type`, `path`, and `createtime`.
 
 Still-photo commands `D75` and `D134` trigger capture. The app then refreshes
 the Photo Wall list.
+
+In one live test on a Blackview Z30 in Europe, a `D75` picture was listed and
+downloaded about 18 seconds after the button press. Its `createtime` was in
+UTC. `D134` remains untested.
 
 ### Lost-device helpers
 

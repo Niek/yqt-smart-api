@@ -33,6 +33,7 @@ PLATFORMS = (
     "sensor",
     "button",
     "binary_sensor",
+    "image",
 )
 
 
@@ -47,6 +48,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     from .coordinator import YQTDataUpdateCoordinator, YQTSettingsCoordinator
     from .core.async_client import YQTApiClient
+    from .photos import YQTPhotoManager
 
     session = async_create_clientsession(
         hass,
@@ -71,6 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "client": client,
         "coordinator": coordinator,
         "settings_coordinator": settings_coordinator,
+        "photos": YQTPhotoManager(hass, entry, client),
     }
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

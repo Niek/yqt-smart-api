@@ -72,6 +72,7 @@ Each watch becomes a device with:
 - a read-only location update mode sensor on watches with shared settings (`DC == 2`)
 - a stale-location binary sensor
 - a button to request a fresh location
+- a button to take a photo with the watch's default camera, and an image entity with the latest photo
 - diagnostic sensors for nearby Wi-Fi access points and cell towers (disabled by default)
 - a Do Not Disturb schedule sensor for supported watches (`DC == 2`), with
   enabled periods and weekday names in its attributes; this is not the current DND state
@@ -92,6 +93,14 @@ If **Request location** loses the server reply, the integration checks for
 a newer fix at 20, 35 and 50 seconds without sending the command again.
 Overlapping presses for the same watch share the pending request. If the
 button reports an unconfirmed request, check **Last fix** before retrying.
+
+**Take photo** uses the watch's default camera. Home Assistant then checks the
+Photo Wall for about 90 seconds and shows the new picture in **Last photo**,
+with its capture time in the `taken` attribute. If nothing arrives, a
+notification says so. At startup the newest existing picture is loaded, but
+none is taken. Only the latest picture is kept, in memory. It can show other
+people, so consider who has access to your dashboards. Photos have been tested
+on a Blackview Z30. Watches without a remote camera won't return a picture.
 
 The integration also registers a **`yqt.set_dnd_schedule`** service to write
 the schedule, usable from Developer Tools, scripts, or automations:

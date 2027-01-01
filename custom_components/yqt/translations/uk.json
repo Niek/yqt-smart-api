@@ -91,6 +91,14 @@
     "button": {
       "request_location": {
         "name": "Оновити координати"
+      },
+      "take_photo": {
+        "name": "Зробити фото"
+      }
+    },
+    "image": {
+      "last_photo": {
+        "name": "Останнє фото"
       }
     }
   },
