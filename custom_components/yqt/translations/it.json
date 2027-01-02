@@ -1,0 +1,117 @@
+{
+  "title": "YQT Smart",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Collega YQT Smart",
+        "description": "Inserisci i dati dell'account YQT Smart a cui sono associati gli orologi da aggiungere.",
+        "data": {
+          "region": "Regione",
+          "loginname": "Account",
+          "password": "Password",
+          "protocol": "Protocollo API"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Ricollega YQT Smart",
+        "description": "Aggiorna la password di questo account YQT Smart.",
+        "data": {
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Riconfigura YQT Smart",
+        "description": "Seleziona il protocollo API per l'account esistente. L'account, la regione e le entità esistenti verranno mantenuti. Le credenziali salvate verranno verificate prima di applicare le modifiche.",
+        "data": {
+          "protocol": "Protocollo API"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Autenticazione non valida",
+      "cannot_connect": "Impossibile connettersi",
+      "setracker2_ascii_only": "Il protocollo SeTracker2 al momento supporta solo nomi account e password in caratteri ASCII, senza caratteri NUL."
+    },
+    "abort": {
+      "already_configured": "Questo account YQT Smart è già configurato.",
+      "reauth_successful": "Nuova autenticazione riuscita",
+      "reauth_unsuccessful": "Impossibile avviare la nuova autenticazione",
+      "reconfigure_successful": "Riconfigurazione riuscita"
+    }
+  },
+  "entity": {
+    "device_tracker": {
+      "location": {
+        "name": "Posizione"
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Batteria"
+      },
+      "last_fix": {
+        "name": "Ultimo rilevamento"
+      },
+      "speed": {
+        "name": "Velocità"
+      },
+      "wifi_access_points": {
+        "name": "Punti di accesso Wi-Fi"
+      },
+      "cell_towers": {
+        "name": "Celle telefoniche"
+      },
+      "dnd_schedule": {
+        "name": "Programmazione Non disturbare"
+      },
+      "position_source": {
+        "name": "Origine della posizione",
+        "state": {
+          "gps": "GPS",
+          "lbs": "Celle telefoniche (LBS)",
+          "wifi": "Wi-Fi"
+        }
+      },
+      "location_update_mode": {
+        "name": "Modalità di aggiornamento della posizione",
+        "state": {
+          "follow": "Segui (ogni minuto)",
+          "five_minutes": "Ogni 5 minuti",
+          "normal": "Normale (ogni 10 minuti)",
+          "power_saving": "Risparmio energetico (ogni ora)",
+          "sleep": "Riposo (manuale)"
+        }
+      }
+    },
+    "binary_sensor": {
+      "location_stale": {
+        "name": "Posizione non aggiornata"
+      }
+    },
+    "button": {
+      "request_location": {
+        "name": "Richiedi posizione"
+      },
+      "take_photo": {
+        "name": "Scatta foto"
+      }
+    },
+    "image": {
+      "last_photo": {
+        "name": "Ultima foto"
+      }
+    }
+  },
+  "services": {
+    "set_dnd_schedule": {
+      "name": "Imposta la programmazione Non disturbare",
+      "description": "Sostituisce tutte le fasce orarie Non disturbare su un orologio supportato. Le fasce omesse vengono cancellate. Passa un elenco di periodi vuoto per cancellare la programmazione.",
+      "fields": {
+        "periods": {
+          "name": "Periodi",
+          "description": "Fino a 4 fasce orarie nel formato INIZIO-FINE:GIORNI, ad esempio 08:00-15:00:mon,tue,wed,thu,fri. Gli orari seguono l'ora locale dell'orologio e l'inizio deve precedere la fine. Passa [] per cancellare tutte le fasce."
+        }
+      }
+    }
+  }
+}
