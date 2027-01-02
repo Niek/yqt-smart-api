@@ -40,6 +40,9 @@ class YQTRequestLocationButton(YQTEntity, ButtonEntity):
 class YQTTakePhotoButton(YQTEntity, ButtonEntity):
     _attr_translation_key = "take_photo"
     _attr_icon = "mdi:camera"
+    # Opt-in: existing button.press automations that target the watch or its
+    # area must not start taking photos after an upgrade.
+    _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator, photos, did: str) -> None:
         super().__init__(coordinator, did)

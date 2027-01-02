@@ -1,4 +1,4 @@
-"""Receive YQT location hints on this config entry's private MQTT topic."""
+"""Receive YQT location and photo hints on this config entry's private MQTT topic."""
 from __future__ import annotations
 
 import asyncio
@@ -16,15 +16,19 @@ from cryptography.hazmat.primitives.ciphers import Cipher
 from .coordinator import YQTDataUpdateCoordinator
 from .core.protocol import DEFAULT_APP_ID, DEFAULT_CLIENT_FLAG, YQTError
 from .core.transport import decrypt_envelope
+from .photos import YQTPhotoManager
 
 _LOGGER = logging.getLogger(__name__)
 # Paho debug logs include the private topic and client ID.
 _MQTT_LOGGER = logging.getLogger(__name__ + ".mqtt")
 _MQTT_LOGGER.setLevel(logging.WARNING)
 
+LOCATION_EVENT = 94
+PHOTO_EVENT = 36
 
-def location_notifications(payload: bytes) -> set[str]:
-    """Decode type 94 notifications. Only the HTTP API supplies positions."""
+
+def watch_notifications(payload: bytes) -> set[tuple[int, str]]:
+    """Decode (event, did) hints. Only the HTTP API supplies positions and photos."""
     if len(payload) > 65536:
         return set()
     try:
@@ -37,7 +41,7 @@ def location_notifications(payload: bytes) -> set[str]:
     if not isinstance(data, dict) or not isinstance(data.get("messageList"), list):
         return set()
 
-    watches = set()
+    events = set()
     for message in data["messageList"]:
         if not isinstance(message, dict):
             continue
@@ -47,15 +51,16 @@ def location_notifications(payload: bytes) -> set[str]:
                 body = json.loads(body)
             except (ValueError, RecursionError):
                 continue
-        if not isinstance(body, dict) or body.get("type") not in (94, "94"):
+        if not isinstance(body, dict):
             continue
         did = body.get("did")
-        if isinstance(did, (str, int)) and did:
-            watches.add(str(did))
-    return watches
+        for event in (LOCATION_EVENT, PHOTO_EVENT):
+            if body.get("type") in (event, str(event)) and isinstance(did, (str, int)) and did:
+                events.add((event, str(did)))
+    return events
 
 
-async def async_listen(coordinator: YQTDataUpdateCoordinator, entry_id: str) -> None:
+async def async_listen(coordinator: YQTDataUpdateCoordinator, photos: YQTPhotoManager, entry_id: str) -> None:
     """Subscribe before registering. Polling remains active throughout reconnects."""
     client = coordinator.client
     broker = urlsplit(client.region.mqtt_url)
@@ -90,8 +95,11 @@ async def async_listen(coordinator: YQTDataUpdateCoordinator, entry_id: str) -> 
                         async for message in mqtt.messages:
                             if message.retain or message.topic.value != topic:
                                 continue
-                            for did in location_notifications(message.payload):
-                                await coordinator.async_location_notification(did)
+                            for event, did in watch_notifications(message.payload):
+                                if event == PHOTO_EVENT:
+                                    photos.async_photo_notification(did)
+                                else:
+                                    await coordinator.async_location_notification(did)
                     finally:
                         client.location_push_enabled = False
             except (aiomqtt.MqttError, OSError, YQTError) as exc:

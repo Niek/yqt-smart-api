@@ -72,7 +72,7 @@ Each watch becomes a device with:
 - a read-only location update mode sensor on watches with shared settings (`DC == 2`)
 - a stale-location binary sensor
 - a button to request a fresh location
-- a button to take a photo with the watch's default camera, and an image entity with the latest photo
+- a button to take a photo with the watch's default camera, and an image entity with the latest photo (both disabled by default)
 - diagnostic sensors for nearby Wi-Fi access points and cell towers (disabled by default)
 - a Do Not Disturb schedule sensor for supported watches (`DC == 2`), with
   enabled periods and weekday names in its attributes; this is not the current DND state
@@ -82,7 +82,8 @@ MQTT server over TLS on port 8883. No local MQTT broker is needed. A location
 notification triggers a position check for that watch. If **Request location**
 is acknowledged and no fresh fix arrives, Home Assistant checks again after
 20 seconds. Each watch has its own timer. Both YQT and SeTracker2 keep
-polling every five minutes.
+polling every five minutes. A photo notification refreshes **Last photo** in
+the same way.
 
 Battery readings can update without changing the last fix or its source.
 **Location update mode** shows how often the watch is configured to report
@@ -94,10 +95,12 @@ a newer fix at 20, 35 and 50 seconds without sending the command again.
 Overlapping presses for the same watch share the pending request. If the
 button reports an unconfirmed request, check **Last fix** before retrying.
 
-**Take photo** uses the watch's default camera. Home Assistant then checks the
+**Take photo** and **Last photo** are disabled by default. Once enabled, the
+button also responds to `button.press` actions that target the whole watch or
+its area. It uses the watch's default camera. Home Assistant then checks the
 Photo Wall for about 90 seconds and shows the new picture in **Last photo**,
 with its capture time in the `taken` attribute. If nothing arrives, a
-notification says so. At startup the newest existing picture is loaded, but
+notification says so. At startup the newest remote photo is loaded, but
 none is taken. Only the latest picture is kept, in memory. It can show other
 people, so consider who has access to your dashboards. Photos have been tested
 on a Blackview Z30. Watches without a remote camera won't return a picture.

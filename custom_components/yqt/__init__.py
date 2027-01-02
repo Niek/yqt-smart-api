@@ -80,7 +80,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.data.get(CONF_PROTOCOL, DEFAULT_PROTOCOL) == PROTOCOL_YQT:
         from .push import async_listen
 
-        entry.async_create_background_task(hass, async_listen(coordinator, entry.entry_id), "YQT location notifications")
+        photos = hass.data[DOMAIN][entry.entry_id]["photos"]
+        entry.async_create_background_task(
+            hass, async_listen(coordinator, photos, entry.entry_id), "YQT watch notifications"
+        )
     return True
 
 
