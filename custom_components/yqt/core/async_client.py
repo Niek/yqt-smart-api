@@ -205,7 +205,7 @@ class YQTApiClient:
         async def send(watch: YQTWatch) -> dict[str, Any]:
             return await self._async_send_order(f"test?dev_id={watch.did}&com=D75")
 
-        self._ensure_command_success(await self._async_photo_request("photo command", did, send))
+        await self._async_photo_request("photo command", did, send, check=self._ensure_command_success)
 
     async def async_list_photos(self, did: str) -> list[dict[str, Any]]:
         """Return Photo Wall rows (id, type, path, createtime), newest first.
@@ -224,7 +224,7 @@ class YQTApiClient:
         response = await self._async_photo_request("photo list", did, send)
         status = coerce_int(response.get("status"))
         rows = response.get("data")
-        if status in {2, 3} and not rows:
+        if status in {2, 3} and rows is None:
             return []
         if status not in SUCCESS_STATUSES | {2, 3}:
             raise YQTResponseError(status, "photo list failed", {})
@@ -257,14 +257,18 @@ class YQTApiClient:
         operation: str,
         did: str,
         send: Callable[[YQTWatch], Awaitable[dict[str, Any]]],
+        check: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Send a photo request without exposing response bodies in errors.
+        """Send a photo request without exposing server text in errors.
 
-        A gateway's error page can echo the session-bound URL, and these errors
-        reach the log and the button's error message.
+        A response can echo the session-bound URL, and these errors reach the
+        log and the button's error message. Only the status code is kept.
         """
         try:
-            return await self._async_watch_request(await self._async_ensure_watch(did), send)
+            response = await self._async_watch_request(await self._async_ensure_watch(did), send)
+            if check is not None:
+                check(response)
+            return response
         except YQTCommandUnconfirmed:
             raise
         except YQTAuthError:

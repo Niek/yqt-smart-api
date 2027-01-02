@@ -56,6 +56,14 @@ class PhotoClientTestCase(unittest.IsolatedAsyncioTestCase):
             await client.async_take_photo("watch")
         self.assertEqual(error.exception.status, 601)
 
+    async def test_rejected_command_does_not_expose_the_server_message(self):
+        client = make_client()
+        client._async_send_order = AsyncMock(return_value={"code": 500, "msg": "/app/private-session/S10APP/order"})
+        with self.assertRaises(YQTResponseError) as error:
+            await client.async_take_photo("watch")
+        self.assertEqual(error.exception.status, 500)
+        self.assertNotIn("private-session", "".join(traceback.format_exception(error.exception)))
+
     async def test_list_sorts_by_numeric_id_and_accepts_an_empty_gallery(self):
         client = make_client()
         client._request_json = AsyncMock(return_value={"status": 1, "data": [
@@ -63,7 +71,7 @@ class PhotoClientTestCase(unittest.IsolatedAsyncioTestCase):
         ]})
         # A row without a path still counts towards the newest known ID.
         self.assertEqual([row["id"] for row in await client.async_list_photos("watch")], [11, "10", 9])
-        for empty in ({"status": 1, "data": []}, {"status": 2, "message": "empty"}, {"status": 3, "data": None}):
+        for empty in ({"status": 1, "data": []}, {"status": 2, "message": "empty"}, {"status": 3, "data": None}, {"status": 2, "data": []}):
             with self.subTest(empty=empty):
                 client._request_json.return_value = empty
                 self.assertEqual(await client.async_list_photos("watch"), [])
@@ -72,6 +80,7 @@ class PhotoClientTestCase(unittest.IsolatedAsyncioTestCase):
         client = make_client()
         for response in (
             {"status": 1}, {"status": 1, "data": None}, {"status": 1, "data": {}}, {"status": 2, "data": "x"},
+            {"status": 2, "data": {}}, {"status": 3, "data": ""},
             {"status": 1, "data": [None]}, {"status": 1, "data": [{"path": "x"}]}, {"status": 9, "data": []},
         ):
             with self.subTest(response=response):
