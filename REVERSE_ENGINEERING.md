@@ -283,7 +283,7 @@ usual `status=1` response shape.
 | Restart | `test?dev_id=<did>&com=D2&dev_model=<model>` | APK |
 | Factory reset | `test?dev_id=<did>&com=D160` | APK |
 | Shutdown | `test?dev_id=<did>&com=D17&dev_model=<model>` | APK |
-| Default-camera photo | `test?dev_id=<did>&com=D75` | APK |
+| Default-camera photo | `test?dev_id=<did>&com=D75` | Live (Blackview Z30), implemented |
 | Front-camera photo | `test?dev_id=<did>&com=D134` | APK |
 | Start video monitoring | `test?dev_id=<did>&com=D196&param1=<loginname>&param2=<...>&param3=<...>` | APK |
 | Switch video camera | `test?dev_id=<did>&com=D197` | APK |
@@ -333,6 +333,15 @@ Legacy-live results contained `id`, `type`, `path`, and `createtime`.
 
 Still-photo commands `D75` and `D134` trigger capture. The app then refreshes
 the Photo Wall list.
+
+In one live test on a Blackview Z30 in Europe, a `D75` picture was listed and
+downloaded about 18 seconds after the button press. Its `createtime` was in
+UTC. `D134` remains untested.
+
+The APK distinguishes remote captures (`type=5`) from uploads (`type=6`).
+All three `D75` pictures from the tested Z30 had `type=5`. The server reports
+this watch as model `g36f` with `CM:1`, `SM:0` and `CAS:1`. Home Assistant
+only accepts `type=5` rows as the result of **Take photo**.
 
 ### Lost-device helpers
 
@@ -393,8 +402,12 @@ JSON string containing an event `type` and usually a `did`.
 
 Type `94` names a watch by `did` and carries no coordinates. Home Assistant
 reads `v2_findLastPosition` for that watch. The five-minute poll continues
-even while connected. The integration ignores chat (`2`), administrator
-requests/approvals (`11`/`12`) and remote-photo notifications (`36`).
+even while connected. The integration ignores chat (`2`) and administrator
+requests/approvals (`11`/`12`).
+
+Type `36` announces a remote photo. In a live test on a Blackview Z30, two
+pictures produced two notifications, each with the watch's `did`. Home
+Assistant reads the Photo Wall for that watch and keeps polling as a fallback.
 
 In a live G36F test in Europe, type `94` arrived 6.45 seconds after pressing
 **Request location**. The tracker updated at 6.73 seconds and the fresh fix

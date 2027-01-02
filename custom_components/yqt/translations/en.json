@@ -91,6 +91,14 @@
     "button": {
       "request_location": {
         "name": "Request location"
+      },
+      "take_photo": {
+        "name": "Take photo"
+      }
+    },
+    "image": {
+      "last_photo": {
+        "name": "Last photo"
       }
     }
   },

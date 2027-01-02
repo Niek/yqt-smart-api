@@ -33,6 +33,7 @@ PLATFORMS = (
     "sensor",
     "button",
     "binary_sensor",
+    "image",
 )
 
 
@@ -47,6 +48,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     from .coordinator import YQTDataUpdateCoordinator, YQTSettingsCoordinator
     from .core.async_client import YQTApiClient
+    from .photos import YQTPhotoManager
 
     session = async_create_clientsession(
         hass,
@@ -71,13 +73,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "client": client,
         "coordinator": coordinator,
         "settings_coordinator": settings_coordinator,
+        "photos": YQTPhotoManager(hass, entry, client),
     }
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if entry.data.get(CONF_PROTOCOL, DEFAULT_PROTOCOL) == PROTOCOL_YQT:
         from .push import async_listen
 
-        entry.async_create_background_task(hass, async_listen(coordinator, entry.entry_id), "YQT location notifications")
+        photos = hass.data[DOMAIN][entry.entry_id]["photos"]
+        entry.async_create_background_task(
+            hass, async_listen(coordinator, photos, entry.entry_id), "YQT watch notifications"
+        )
     return True
 
 

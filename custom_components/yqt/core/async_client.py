@@ -38,6 +38,7 @@ from .protocol import (
     force_new_password,
     is_login_timeout_response,
     notice_params,
+    photo_wall_filename,
     supports_dnd_schedule,
 )
 from .setracker2 import SeTracker2Transport
@@ -53,6 +54,8 @@ from .transport import (
 CONNECT_TIMEOUT = 5
 LOGIN_CONNECT_ATTEMPTS = 3
 SEND_ORDER_PATH = "/S10APP/v2_sendOrder"
+MAX_PHOTO_BYTES = 10 * 1024**2
+PHOTO_CHUNK_BYTES = 64 * 1024
 
 
 class YQTCommandUnconfirmed(YQTConnectionError):
@@ -61,6 +64,10 @@ class YQTCommandUnconfirmed(YQTConnectionError):
     def __init__(self, started: float) -> None:
         super().__init__("No acknowledgement received for the watch command")
         self.started = started
+
+
+class YQTPhotoTooLarge(YQTError):
+    """The picture exceeds the download limit, so retrying can't help."""
 
 
 class YQTApiClient:
@@ -191,6 +198,117 @@ class YQTApiClient:
         response = await self._async_watch_request(watch, send)
         self._ensure_command_success(response)
         return response
+
+    async def async_take_photo(self, did: str) -> None:
+        """Ask the watch to take a picture with its default camera (D75)."""
+
+        async def send(watch: YQTWatch) -> dict[str, Any]:
+            return await self._async_send_order(f"test?dev_id={watch.did}&com=D75")
+
+        await self._async_photo_request("photo command", did, send, check=self._ensure_command_success)
+
+    async def async_list_photos(self, did: str) -> list[dict[str, Any]]:
+        """Return Photo Wall rows (id, type, path, createtime), newest first.
+
+        Raise instead of guessing when the gallery can't be read reliably, so a
+        caller never mistakes a malformed response for an empty gallery.
+        """
+
+        async def send(watch: YQTWatch) -> dict[str, Any]:
+            return await self._request_json(
+                "GET",
+                self._session_path("/S10APP/v2_findPictrueDoorInfo"),
+                params=self._signed_params({"language": self.language, "did": watch.did, "max_id": 0}),
+            )
+
+        response = await self._async_photo_request("photo list", did, send)
+        status = coerce_int(response.get("status"))
+        rows = response.get("data")
+        if status in {2, 3} and rows is None:
+            return []
+        if status not in SUCCESS_STATUSES | {2, 3}:
+            raise YQTResponseError(status, "photo list failed", {})
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or coerce_int(row.get("id")) is None for row in rows
+        ):
+            raise YQTResponseError(status, "photo list is malformed", {})
+        return sorted(rows, key=lambda row: coerce_int(row["id"]), reverse=True)
+
+    async def async_download_photo(self, did: str, path: str) -> bytes:
+        """Download one Photo Wall picture."""
+        filename = photo_wall_filename(path)
+        if not filename:
+            raise YQTError("photo filename is required")
+
+        async def send(watch: YQTWatch) -> dict[str, Any]:
+            return await self._request_photo(
+                self._session_path("/S10APP/v2_downloadPictrueDoor"),
+                self._signed_params({"did": watch.did, "filename": filename}),
+            )
+
+        response = await self._async_photo_request("photo download", did, send)
+        content = response.get("content")
+        if not isinstance(content, bytes):
+            raise YQTResponseError(coerce_int(response.get("status")), "photo download failed", {})
+        return content
+
+    async def _async_photo_request(
+        self,
+        operation: str,
+        did: str,
+        send: Callable[[YQTWatch], Awaitable[dict[str, Any]]],
+        check: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Send a photo request without exposing server text in errors.
+
+        A response can echo the session-bound URL, and these errors reach the
+        log and the button's error message. Only the status code is kept.
+        """
+        try:
+            response = await self._async_watch_request(await self._async_ensure_watch(did), send)
+            if check is not None:
+                check(response)
+            return response
+        except YQTCommandUnconfirmed:
+            raise
+        except YQTAuthError:
+            raise YQTAuthError(f"{operation} failed: access denied") from None
+        except YQTResponseError as exc:
+            raise YQTResponseError(exc.status, f"{operation} failed", {}) from None
+        except YQTConnectionError as exc:
+            # Keep "HTTP 502" or the failed operation, but not the text after it.
+            raise YQTConnectionError(f"{operation} failed: {str(exc).partition(':')[0]}") from None
+
+    async def _request_photo(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        """Return the picture under "content", or the decoded error payload."""
+        if self.ssl_context is None:
+            self.ssl_context = await asyncio.get_running_loop().run_in_executor(None, create_ssl_context)
+        encrypt = self._setracker2._encrypt_request if self._setracker2 is not None else encrypt_request
+        encrypted, index = encrypt(params, form_encoded=False)
+        raw = bytearray()
+        try:
+            async with self.session.get(
+                urljoin(f"{self.region.base_url}/", path.lstrip("/")),
+                params={"encryptData": encrypted["encryptData"], "encryptIndex": encrypted["encryptIndex"]},
+                headers={"Accept": "image/jpeg", ENCRYPT_INDEX_HEADER: str(index)},
+                timeout=aiohttp.ClientTimeout(total=self.request_timeout),
+                ssl=self.ssl_context,
+            ) as response:
+                if response.status in (401, 403):
+                    raise YQTAuthError(f"HTTP {response.status}")
+                if response.status >= 400:
+                    raise YQTConnectionError(f"HTTP {response.status}")
+                async for chunk in response.content.iter_chunked(PHOTO_CHUNK_BYTES):
+                    raw += chunk
+                    if len(raw) > MAX_PHOTO_BYTES:
+                        raise YQTPhotoTooLarge(f"photo is larger than {MAX_PHOTO_BYTES // 1024**2} MiB")
+        except (aiohttp.ClientError, TimeoutError, ConnectionResetError) as exc:
+            raise YQTConnectionError(type(exc).__name__) from None
+        if raw.startswith(b"\xff\xd8"):
+            return {"status": 1, "content": bytes(raw)}
+        if raw.lstrip().startswith(b"{"):
+            return self._decode_response(raw.decode("utf-8", "replace"))
+        raise YQTError("server did not return a JPEG picture")
 
     async def async_login(self) -> dict[str, Any]:
         if self._setracker2:

@@ -121,7 +121,7 @@ class PushReceiverTest(unittest.IsolatedAsyncioTestCase):
         messages = [
             None, {"body": "broken"}, {"body": {"type": 2, "did": "chat"}},
             {"body": '{"type":94}'}, {"body": '{"type":94,"did":"00123"}'},
-            {"body": {"type": "94", "did": "00123"}},
+            {"body": {"type": "94", "did": "00123"}}, {"body": '{"type":36,"did":"00456"}'},
         ]
         crypt = Cipher(ARC4(b"aaagg11145"), mode=None).encryptor()
         inner = crypt.update(json.dumps({"messageList": messages}).encode()) + crypt.finalize()
@@ -131,15 +131,15 @@ class PushReceiverTest(unittest.IsolatedAsyncioTestCase):
         return json.dumps({"encryptIndex": 1, "encryptData": outer.hex()}).encode()
 
     def test_only_matching_events_and_ignore_malformed_payloads(self):
-        from custom_components.yqt.push import location_notifications
+        from custom_components.yqt.push import watch_notifications
 
         for envelope in (True, False):
-            self.assertEqual(location_notifications(self.payload(envelope)), {"00123"})
+            self.assertEqual(watch_notifications(self.payload(envelope)), {(94, "00123"), (36, "00456")})
         for payload in (
             b"bad", b"00", b"\xff", b"{}", b'{"encryptIndex":9,"encryptData":"ab"}',
             b'{"encryptIndex":1,"encryptData":"ab"}', b'{"messageList":[{"body":{"type":94,"did":"watch"}}]}',
         ):
-            self.assertEqual(location_notifications(payload), set())
+            self.assertEqual(watch_notifications(payload), set())
 
     async def test_reconnect_and_cleanup(self):
         from custom_components.yqt import push
@@ -149,6 +149,7 @@ class PushReceiverTest(unittest.IsolatedAsyncioTestCase):
         coordinator = MagicMock(client=client)
         coordinator.hass.async_add_executor_job = AsyncMock(return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
         coordinator.async_location_notification = AsyncMock()
+        photos = MagicMock()
         mqtt = MagicMock()
         mqtt.subscribe = AsyncMock(side_effect=[(128,), (0,), (0,), (0,)])
         ready = asyncio.Event()
@@ -175,12 +176,13 @@ class PushReceiverTest(unittest.IsolatedAsyncioTestCase):
             patch.object(push.asyncio, "sleep", side_effect=retry) as wait,
         ):
             broker.return_value.__aenter__.side_effect = connect
-            task = asyncio.create_task(push.async_listen(coordinator, "entry"))
+            task = asyncio.create_task(push.async_listen(coordinator, photos, "entry"))
             try:
                 await asyncio.wait_for(ready.wait(), 2)
                 self.assertTrue(client.location_push_enabled)
                 self.assertEqual(wait.await_args_list, [call(5), call(10), call(5)])
                 coordinator.async_location_notification.assert_awaited_once_with("00123")
+                photos.async_photo_notification.assert_called_once_with("00456")
             finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
